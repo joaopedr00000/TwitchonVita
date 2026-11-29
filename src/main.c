@@ -38,6 +38,7 @@
 #include "ime_utf8.h"
 #include "ime_guard.h"
 #include "secure_storage.h"
+#include "device_session.h"
 #include "security_idle.h"
 #include "net_policy.h"
 #include "playback_policy.h"
@@ -46,6 +47,7 @@ int _newlib_heap_size_user = 96 * 1024 * 1024;
 
 #define DATA_DIR      "ux0:data/VitaTwitch"
 #define AUTH_FILE     DATA_DIR "/auth.vault"
+#define AUTO_AUTH_FILE DATA_DIR "/auth.session"
 #define LEGACY_AUTH_FILE DATA_DIR "/auth.txt"
 #define SETTINGS_FILE DATA_DIR "/settings.txt"
 #define LOG_FILE      DATA_DIR "/log.txt"
@@ -103,6 +105,9 @@ static const char *region_title(void){
 }
 static int g_profile=VT_PROFILE_BALANCED, g_auto_quality=0, g_diag=0, g_volume=100, g_remember=0;
 static int g_private,g_log_diagnostic,g_lock_minutes;
+static int g_persist_session=1,g_auto_active;
+static int persist_current(void);
+static int vault_exists(const char *path);
 static uint64_t g_security_player_return;
 static unsigned g_external=VT_EXT_ALL;
 static unsigned long long g_auth_last_check;
@@ -289,7 +294,8 @@ static void settings_load(void)
         else if (!strncmp(line, "auto_quality=", 13)) g_auto_quality=atoi(line+13)!=0;
         else if (!strncmp(line, "diag=", 5)) g_diag=atoi(line+5)!=0;
         else if (!strncmp(line, "volume=", 7)) {int v=atoi(line+7);if(v>=0&&v<=100)g_volume=v;}
-        else if (!strncmp(line, "remember=", 9)) g_remember=atoi(line+9)!=0;
+        else if (!strncmp(line, "remember=", 9)) g_remember=0;
+        else if (!strncmp(line, "persist_session=", 16)) g_persist_session=atoi(line+16)!=0;
         else if(!strncmp(line,"private=",8))g_private=atoi(line+8)!=0;
         else if(!strncmp(line,"external=",9))g_external=(unsigned)atoi(line+9)&VT_EXT_ALL;
         else if(!strncmp(line,"log_diagnostic=",15))g_log_diagnostic=atoi(line+15)!=0;
@@ -314,7 +320,7 @@ static void settings_save(void)
             vt_lang_code(vt_lang_current()), ui_touch_enabled());
     fprintf(f,"profile=%d\nauto_quality=%d\ndiag=%d\nvolume=%d\nremember=%d\n",g_profile,g_auto_quality,g_diag,g_volume,g_remember);
     fprintf(f,"region=%s\nquality_flow=3\ntv_layout=%d\nfollowing_filter=%d\n",region_codes[g_region],g_tv_layout,g_follow_offline);
-    fprintf(f,"private=%d\nexternal=%u\nlog_diagnostic=%d\nlock_minutes=%d\n",g_private,g_external,g_log_diagnostic,g_lock_minutes);
+    fprintf(f,"private=%d\nexternal=%u\nlog_diagnostic=%d\nlock_minutes=%d\npersist_session=%d\n",g_private,g_external,g_log_diagnostic,g_lock_minutes,g_persist_session);
     fclose(f);
 }
 
@@ -474,11 +480,13 @@ static void auth_update(void)
         LOGE("comprobacion de sesion fallida (%d): %s", r, g_auth_job.err);
     if (r == 0) {
         g_auth = g_auth_job.a;
-        if(g_remember&&!g_private)auth_save(&g_auth, AUTH_FILE);
+        if(persist_current()<0)LOGW("session: encrypted persistence unavailable");
     } else if (r == -1) {
         g_logged = 0;
         secure_storage_wipe(&g_auth,sizeof(g_auth));
-        if(g_remember){sceIoRemove(AUTH_FILE);sceIoRemove(AUTH_FILE ".tmp");}secure_storage_lock();g_remember=0;
+        if(g_remember){sceIoRemove(AUTH_FILE);sceIoRemove(AUTH_FILE ".tmp");}
+        if(g_auto_active)device_session_delete(AUTO_AUTH_FILE);
+        secure_storage_lock();g_remember=g_auto_active=0;
         toast(g_auth_job.err);
     }
     secure_storage_wipe(&g_auth_job,sizeof(g_auth_job));
@@ -1155,12 +1163,32 @@ static int ime_input(const char *title,const char *initial,char *out,size_t cap,
     return ime_input_mode(title,initial,out,cap,max_len,0);
 }
 static int vault_exists(const char *path){FILE *f=fopen(path,"rb");if(!f)return 0;fclose(f);return 1;}
+static int auto_delete(void){
+    int rc=0;
+    if(vault_exists(AUTO_AUTH_FILE)||vault_exists(AUTO_AUTH_FILE ".tmp"))rc=device_session_delete(AUTO_AUTH_FILE);
+    g_auto_active=0;return rc;
+}
 static void vault_delete(void){
+    if(auto_delete()<0)LOGW("session: automatic credential deletion failed");
     sceIoRemove(AUTH_FILE);sceIoRemove(AUTH_FILE ".tmp");
     sceIoRemove(LEGACY_AUTH_FILE);sceIoRemove(LEGACY_AUTH_FILE ".tmp");secure_storage_lock();
 }
 static const char *privacy_text(const char *pt,const char *es,const char *en){
     return vt_lang_current()==2?pt:vt_lang_current()==1?es:en;
+}
+static int persist_current(void){
+    if(g_private||!g_logged)return 0;
+    if(g_remember&&secure_storage_ready())return auth_save(&g_auth,AUTH_FILE);
+    if(!g_persist_session||vault_exists(AUTH_FILE))return 0;
+    int rc=device_session_save(AUTO_AUTH_FILE,&g_auth);
+    if(!rc)g_auto_active=1;
+    return rc;
+}
+static int auto_restore(void){
+    if(g_private||!g_persist_session||vault_exists(AUTH_FILE))return 0;
+    if(!vault_exists(AUTO_AUTH_FILE))return 0;
+    if(device_session_load(AUTO_AUTH_FILE,&g_auth)<0)return 0;
+    g_auto_active=1;return 1;
 }
 static int vault_prompt(int create){
     char pass[193]={0},again[193]={0};int ok=0;static unsigned failures;
@@ -1210,7 +1238,8 @@ static void vault_remember_toggle(void){
         if(!privacy_confirm(privacy_text("Desativar cofre e apagar a sessão salva?","¿Desactivar bóveda y borrar la sesión guardada?","Disable vault and delete saved session?")))return;
         g_remember=0;vault_delete();
         if(vault_exists(AUTH_FILE))toast(privacy_text("Não foi possível apagar o cofre","No se pudo borrar la bóveda","Could not delete vault"));
-        else toast(privacy_text("Cofre desativado. Sessão atual continua temporária.","Bóveda desactivada. La sesión actual sigue siendo temporal.","Vault disabled. Current session remains temporary."));
+        else if(persist_current()<0)toast(privacy_text("Cofre desativado; sessão temporária","Bóveda desactivada; sesión temporal","Vault disabled; temporary session"));
+        else toast(privacy_text("Cofre desativado","Bóveda desactivada","Vault disabled"));
         return;
     }
     if(!g_logged){toast(privacy_text("Entre na conta antes de salvar a sessão","Inicie sesión antes de guardar","Sign in before saving the session"));return;}
@@ -1218,6 +1247,7 @@ static void vault_remember_toggle(void){
     if(auth_save(&g_auth,AUTH_FILE)<0){
         secure_storage_lock();toast(privacy_text("Falha ao salvar o cofre","Error al guardar la bóveda","Vault save failed"));return;
     }
+    if(auto_delete()<0){secure_storage_lock();toast(privacy_text("Falha ao apagar sessão automática; cofre não ativado","No se pudo eliminar la sesión automática","Failed to delete automatic session; vault not enabled"));sceIoRemove(AUTH_FILE);return;}
     sceIoRemove(LEGACY_AUTH_FILE);sceIoRemove(LEGACY_AUTH_FILE ".tmp");g_remember=1;
 }
 
@@ -1350,7 +1380,7 @@ static void play_selected(void)
     LOGI("quality flow: player returned %d",r);
     scePowerSetArmClockFrequency(333);
     settings_save();
-    if(g_logged&&g_remember&&!g_auth_checking)auth_save(&g_auth,AUTH_FILE);
+    if(g_logged&&!g_auth_checking&&persist_current()<0)LOGW("session: encrypted persistence unavailable");
     if(r==PLAYER_CREATE_CLIP){clip_dialog(login,NULL,0,play_list[sel],&live_capture);r=PLAYER_RECONNECT;retries=0;}
     if(r==PLAYER_CHANNEL_VIDEOS||r==PLAYER_FULL_PROFILE){twitch_stream_t channel={0};snprintf(channel.login,sizeof(channel.login),"%s",login);snprintf(channel.display,sizeof(channel.display),"%s",display);snprintf(channel.avatar,sizeof(channel.avatar),"%s",channel_avatar);channel.live=1;channel.viewers=play_viewers;snprintf(channel.title,sizeof(channel.title),"%s",clean_title);if(r==PLAYER_FULL_PROFILE)channel_full_profile(&channel,0,1);else recordings_screen(&channel);r=PLAYER_RECONNECT;retries=0;}
     if(r==PLAYER_CHANGE_QUALITY&&requested>=0&&requested<play_count&&requested!=sel){
@@ -1546,7 +1576,7 @@ static void account_clear(int erase){
         secure_storage_wipe(&tb->job,sizeof(tb->job));
         tb->count=0;tb->state=LS_EMPTY;
     }
-    g_logged=0;g_remember=0;secure_storage_wipe(&g_auth,sizeof(g_auth));
+    g_logged=0;g_remember=0;g_auto_active=0;secure_storage_wipe(&g_auth,sizeof(g_auth));
     secure_storage_wipe(&g_auth_job,sizeof(g_auth_job));secure_storage_wipe(account_oauth,sizeof(account_oauth));
     secure_storage_wipe(account_channels,sizeof(account_channels));account_n=0;
     if(erase)vault_delete();else secure_storage_lock();
@@ -1639,7 +1669,8 @@ static void account_login(void)
                 g_auth = job.a;
                 g_logged = 1;
                 ensure_data_dir();
-                if(g_remember&&!g_private)auth_save(&g_auth, AUTH_FILE);
+                if(persist_current()<0)toast(privacy_text("Sessão temporária: armazenamento seguro indisponível","Sesión temporal: almacenamiento seguro no disponible","Temporary session: secure storage unavailable"));
+                else if(g_auto_active){sceIoRemove(LEGACY_AUTH_FILE);sceIoRemove(LEGACY_AUTH_FILE ".tmp");}
                 secure_storage_wipe(&job,sizeof(job));secure_storage_wipe(code,sizeof(code));
                 char hi[96], name[80];
                 ui_clean_text(g_auth.display, name, sizeof(name));
@@ -1844,6 +1875,23 @@ static void privacy_logs(void){
 }
 static int revoke_run(void *arg,volatile int *abort_flag){return auth_revoke_access((const auth_t*)arg,abort_flag);}
 static void privacy_delete_all(void);
+static void privacy_persistence(void){
+    for(;;){
+        const char *labels[]={privacy_text("Manter sessão criptografada","Mantener sesión cifrada","Keep encrypted session"),privacy_text("Cofre com senha (opcional)","Bóveda con contraseña (opcional)","Password vault (optional)"),vt_tr(VT_I_BACK)};
+        const char *values[]={vt_tr(g_persist_session?VT_I_ON:VT_I_OFF),vt_tr(vault_exists(AUTH_FILE)?VT_I_ON:VT_I_OFF),NULL};
+        int n=privacy_choice(privacy_text("Sessão persistente","Sesión persistente","Persistent session"),labels,values,3);
+        if(n<0||n==2)return;
+        if(n==1){vault_remember_toggle();continue;}
+        if(g_persist_session){
+            if(auto_delete()<0){toast(privacy_text("Falha ao remover sessão salva","Error al borrar sesión","Failed to delete saved session"));continue;}
+            g_persist_session=0;
+        }else{
+            g_persist_session=1;
+            if(persist_current()<0)toast(privacy_text("Armazenamento seguro indisponível","Almacenamiento seguro no disponible","Secure storage unavailable"));
+        }
+        settings_save();
+    }
+}
 static void privacy_session(void){
     for(;;){
         const char *labels[]={privacy_text("Bloquear cofre agora","Bloquear bóveda","Lock vault now"),privacy_text("Desbloquear / migrar sessão","Desbloquear / migrar sesión","Unlock / migrate session"),privacy_text("Bloqueio por inatividade","Bloqueo por inactividad","Idle lock"),privacy_text("Apagar sessão local","Eliminar sesión local","Delete local session"),privacy_text("Revogar token na Twitch","Revocar token en Twitch","Revoke Twitch token"),privacy_text("Apagar dados locais","Eliminar datos locales","Delete local data"),vt_tr(VT_I_BACK)};
@@ -1879,7 +1927,7 @@ static void privacy_toggle(void){
 static void privacy_status(void){
     int state=http_tls_state();
     const char *connection=state==1?privacy_text("curl: TLS verificado","curl: TLS verificado","curl: TLS verified"):state==2?privacy_text("HTTPS nativo verificado","HTTPS nativo verificado","Native HTTPS: verified"):state<0?privacy_text("Última requisição falhou","Última solicitud falló","Last HTTP request failed"):privacy_text("Sem conexão HTTP verificada","Sin conexión HTTP verificada","No HTTP result yet");
-    char msg[256];snprintf(msg,sizeof(msg),"%s\n%s\n%s",connection,secure_storage_ready()&&g_remember?privacy_text("Cofre desbloqueado","Bóveda desbloqueada","Vault unlocked"):vault_exists(AUTH_FILE)?privacy_text("Cofre bloqueado","Bóveda bloqueada","Vault locked"):privacy_text("Sessão não persistida","Sesión no persistida","Session not persisted"),g_private?privacy_text("Modo privado ativo","Modo privado activo","Private mode on"):privacy_text("Modo privado desligado","Modo privado desactivado","Private mode off"));
+    char msg[256];snprintf(msg,sizeof(msg),"%s\n%s\n%s",connection,secure_storage_ready()&&g_remember?privacy_text("Cofre desbloqueado","Bóveda desbloqueada","Vault unlocked"):vault_exists(AUTH_FILE)?privacy_text("Cofre bloqueado","Bóveda bloqueada","Vault locked"):g_auto_active?privacy_text("Sessão criptografada ativa","Sesión cifrada activa","Encrypted session active"):privacy_text("Sessão não persistida","Sesión no persistida","Session not persisted"),g_private?privacy_text("Modo privado ativo","Modo privado activo","Private mode on"):privacy_text("Modo privado desligado","Modo privado desactivado","Private mode off"));
     modal_message(privacy_text("Estado de segurança","Estado de seguridad","Security status"),msg);
 }
 static const char *setting_label(int id){
@@ -1887,7 +1935,7 @@ static const char *setting_label(int id){
     case 1:return vt_tr(VT_I_LANGUAGE);case 2:return vt_tr(VT_I_TOUCH);case 3:return vt_tr(VT_I_CHAT);
     case 4:return vt_tr(VT_I_CLEAR_CACHE);case 5:return vt_tr(VT_I_ABOUT);
     case 6:return vt_opt(VT_O_PROFILE);case 7:return vt_opt(VT_O_AUTO);case 8:return vt_opt(VT_O_DIAG);
-    case 9:return privacy_text("Cofre privado (opcional)","Bóveda privada (opcional)","Private vault (optional)");case 10:return region_title();
+    case 9:return privacy_text("Sessão persistente / cofre","Sesión persistente / bóveda","Persistent session / vault");case 10:return region_title();
     case 11:return vt_lang_current()==2?"Modo de interface":"Layout";
     case 12:return privacy_text("Política de privacidade","Política de privacidad","Privacy policy");
     case 13:return privacy_text("Estado de segurança","Estado de seguridad","Security status");
@@ -1903,9 +1951,9 @@ static void setting_action(int id){
     case 4:img_clear();toast(vt_msg("Thumbnail cache cleared"));break;
     case 5:modal_message("VitaTwitch — Credits",vt_lang_current()==2?"Original: Dexlei. Dono e mantenedor do fork: joaopedr00000 (GitHub). Apaixonado por consoles portáteis, adoro contribuir com a comunidade.":vt_lang_current()==1?"Original: Dexlei. Dueño y mantenedor del fork: joaopedr00000 (GitHub). Me apasionan las consolas portátiles y contribuir a la comunidad.":"Original: Dexlei. Fork owner and maintainer: joaopedr00000 (GitHub). I love handheld consoles and contributing to the community.");break;
     case 6:g_profile=(g_profile+1)%VT_PROFILE_COUNT;break;case 7:g_auto_quality=!g_auto_quality;break;case 8:g_diag=!g_diag;break;
-    case 9:vault_remember_toggle();break;
+    case 9:privacy_persistence();break;
     case 10:region_screen();break;
-    case 12:modal_message("Privacy",privacy_text("A Twitch e os provedores de emotes podem ver seu IP. O cofre protege a sessão em repouso, não um console comprometido. Sem cofre, a sessão não é salva.","Twitch y los proveedores de emotes pueden ver su IP. La bóveda protege la sesión almacenada, no una consola comprometida. Sin bóveda no se guarda la sesión.","Twitch and emote providers can see your IP. The vault protects stored credentials, not a compromised console. Without the vault the session is not saved."));break;
+    case 12:modal_message("Privacy",privacy_text("A Twitch e os provedores de emotes podem ver seu IP. O cofre protege a sessão em repouso, não um console comprometido. Sem cofre, a sessão pode ser criptografada automaticamente.","Twitch y los proveedores de emotes pueden ver su IP. La bóveda protege la sesión almacenada, no una consola comprometida. Sin bóveda, la sesión puede cifrarse automáticamente.","Twitch and emote providers can see your IP. The vault protects stored credentials, not a compromised console. Without a vault, the session can be encrypted automatically."));break;
     case 13:privacy_status();break;
     case 14:privacy_toggle();break;
     case 15:privacy_services();break;
@@ -1938,7 +1986,7 @@ static void extras_menu(void){
             if(id==1)value=vt_lang_name(vt_lang_current());if(id==6)value=vt_opt((vt_option_id)(VT_O_ECONOMY+g_profile));if(id==10)value=region_label(g_region);
             if(id==11)value=g_tv_layout?"TV":"Handheld";
             if(id==14)value=vt_tr(g_private?VT_I_ON:VT_I_OFF);
-            if(id==2||id==3||id==7||id==8||id==9){int on=id==2?ui_touch_enabled():id==3?g_chat_on:id==7?g_auto_quality:id==8?g_diag:vault_exists(AUTH_FILE);value=vt_tr(on?VT_I_ON:VT_I_OFF);}
+            if(id==2||id==3||id==7||id==8||id==9){int on=id==2?ui_touch_enabled():id==3?g_chat_on:id==7?g_auto_quality:id==8?g_diag:(g_persist_session||vault_exists(AUTH_FILE));value=vt_tr(on?VT_I_ON:VT_I_OFF);}
             if(value)ui_text_fit(x+w-210,yy+29,170,C_GREY,.9f,value);
         }
         frame_end();
@@ -2150,7 +2198,7 @@ static void clip_dialog(const char *login,const twitch_media_t *v,int pos,const 
         ui_text_fit(140,451,680,C_GREY,.78f,vt_lang_current()==2?"Direcional ajusta duração/fim; prévia alinhada ao segmento HLS.":"D-pad adjusts duration/end; preview is HLS segment-aligned.");
         ui_text_fit(140,475,680,C_GREY,.78f,vt_lang_current()==2?"Confirme Publicar para enviar à Twitch.":"Select Publish to send to Twitch.");frame_end();
     }
-    if(g_logged&&!g_auth_checking){auth_job_t check={0};check.a=g_auth;task_t session={0};if(run_with_spinner(&session,auth_check_run,&check,"Validating Twitch session...")<0)return;if(session.result!=0){modal_message("Twitch",check.err);return;}g_auth=check.a;if(g_remember)auth_save(&g_auth,AUTH_FILE);}
+    if(g_logged&&!g_auth_checking){auth_job_t check={0};check.a=g_auth;task_t session={0};if(run_with_spinner(&session,auth_check_run,&check,"Validating Twitch session...")<0)return;if(session.result!=0){modal_message("Twitch",check.err);return;}g_auth=check.a;if(persist_current()<0)LOGW("session: encrypted persistence unavailable");}
     twitch_clip_job_t j={0};snprintf(j.login,sizeof(j.login),"%s",login?login:"");snprintf(j.oauth,sizeof(j.oauth),"%s",g_auth.access);snprintf(j.user_id,sizeof(j.user_id),"%s",g_auth.user_id);
     j.duration=duration;j.offset=end;snprintf(j.title,sizeof(j.title),"%s",title);
     if(v){snprintf(j.vod_id,sizeof(j.vod_id),"%s",v->id);snprintf(j.broadcaster,sizeof(j.broadcaster),"%s",v->broadcaster);}
@@ -2945,6 +2993,10 @@ int main(void)
     /* Vault access is explicitly opt-in through Settings. An existing vault
        remains locked and untouched; startup never requests a password. */
     g_remember=0;
+    if(auto_restore()){
+        g_logged=1;g_tab=TAB_FOLLOWED;g_auth_job.a=g_auth;
+        if(net_connected()&&task_start(&g_auth_task,auth_check_run,&g_auth_job)==0)g_auth_checking=1;
+    }
     if(g_tv_layout){g_tv_home=1;g_tv_nav=0;g_tab=TAB_EXPLORE;}
     tab_load(g_tab);
     if(g_tab!=TAB_FOLLOWED)tab_load(TAB_FOLLOWED);

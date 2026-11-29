@@ -12,3 +12,5 @@ This branch produces experimental artifacts only. Do not publish as a stable rel
 - No production signing key is configured and no release is signed or published by this workflow.
 
 Review static-analysis.txt and tracked-text credential scan results. Audit transitive SDK components and historical secrets separately. Playback idle-lock behavior must be tested without losing unrelated settings or resuming a credentialed player after lock. Never treat a passing experimental build as production approval.
+
+Verify normal encrypted login survives a restart on real Vita, verify AppUtil safe-memory accessibility and failure handling, verify password vault conversion removes automatic records, and verify logout deletes both modes. Do not claim hardware-backed key isolation.
