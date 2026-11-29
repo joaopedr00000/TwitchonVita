@@ -22,6 +22,7 @@ add_executable(${PROJECT_NAME}
   src/http.c
   src/net_policy.c
   src/tls_trust.c
+  src/irc_tls.c
   src/twitch.c
   src/m3u8.c
   src/hls.c

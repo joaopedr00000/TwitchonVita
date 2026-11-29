@@ -588,6 +588,7 @@ int chat_build_msg(const irc_line_t *l, chat_msg_t *m)
 #include "http.h"
 #include "secure_storage.h"
 #include "tls_trust.h"
+#include "irc_tls.h"
 #include "twitch.h"
 #include <pthread.h>
 #include <psp2/net/http.h>
@@ -660,12 +661,24 @@ static void push_system(const char *text)
         push_msg(&m);
 }
 
-static int irc_send(CURL *c, const char *s)
+typedef struct {CURL *curl;vt_irc_tls_t direct;} irc_transport_t;
+static void irc_delay_ms(unsigned ms){sceKernelDelayThread(ms*1000u);}
+static void irc_transport_close(irc_transport_t *t){
+    if(t->curl)curl_easy_cleanup(t->curl);
+    t->curl=NULL;vt_irc_tls_close(&t->direct);
+}
+static CURLcode irc_transport_send(irc_transport_t *t,const void *data,size_t size,size_t *n){
+    return t->direct.ssl?vt_irc_tls_send(&t->direct,data,size,n):curl_easy_send(t->curl,data,size,n);
+}
+static CURLcode irc_transport_recv(irc_transport_t *t,void *data,size_t size,size_t *n){
+    return t->direct.ssl?vt_irc_tls_recv(&t->direct,data,size,n):curl_easy_recv(t->curl,data,size,n);
+}
+static int irc_send(irc_transport_t *c, const char *s)
 {
     size_t len = strlen(s), off = 0;
     for (int tries = 0; off < len && tries < 200 && !C.stop; tries++) {
         size_t sent = 0;
-        CURLcode r = curl_easy_send(c, s + off, len - off, &sent);
+        CURLcode r = irc_transport_send(c, s + off, len - off, &sent);
         if (r == CURLE_AGAIN) {
             sceKernelDelayThread(10000);
             continue;
@@ -920,54 +933,71 @@ static void *chat_thread(void *argp)
     static char rbuf[16384];
     static irc_line_t line;
     static chat_msg_t msg;
-    int backoff=1,emotes_done=0;
+    int backoff=1,emotes_done=0,prefer_direct=0;
     char room_id[32]="";
     (void)argp;
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(),SCE_KERNEL_CPU_MASK_USER_2);
     LOGI("chat: anonymous IRC reader + native sceHttp Helix sender");
     while(C.running){
         set_status(vt_msg("Conectando al chat..."));
-        CURL *c=curl_easy_init();int ok=0;
-        if(c){
-            curl_easy_setopt(c,CURLOPT_URL,"https://irc.chat.twitch.tv:6697");
-            curl_easy_setopt(c,CURLOPT_CONNECT_ONLY,1L);
-            curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,10L);
-            curl_easy_setopt(c,CURLOPT_TIMEOUT,12L);
-            curl_easy_setopt(c,CURLOPT_NOSIGNAL,1L);
-            /* Even anonymous chat must authenticate its peer. */
-            curl_easy_setopt(c,CURLOPT_PROXY,"");
-            curl_easy_setopt(c,CURLOPT_XFERINFOFUNCTION,abort_cb);
-            curl_easy_setopt(c,CURLOPT_NOPROGRESS,0L);
-            CURLcode rc=vt_tls_configure(c);
-            if(rc==CURLE_OK)rc=curl_easy_perform(c);
-            if(rc==CURLE_OK){
-                char hello[160];snprintf(hello,sizeof(hello),"CAP REQ :twitch.tv/tags twitch.tv/commands\r\nPASS SCHMOOPIIE\r\nNICK justinfan%d\r\nJOIN #%s\r\n",10000+rand()%80000,C.login);
-                ok=irc_send(c,hello)==0;
-            }else LOGW("chat: IRC connect curl=%d",(int)rc);
+        irc_transport_t transport={0};int ok=0;
+        CURLcode rc=CURLE_SSL_CONNECT_ERROR;
+        if(prefer_direct){
+            rc=vt_irc_tls_open(&transport.direct,"irc.chat.twitch.tv",6697,&C.stop,irc_delay_ms);
+            if(rc==CURLE_OK)LOGI("chat: direct verified OpenSSL transport connected");
+        }
+        if(rc!=CURLE_OK&&!C.stop){
+            CURL *c=curl_easy_init();transport.curl=c;
+            if(c){
+                curl_easy_setopt(c,CURLOPT_URL,"https://irc.chat.twitch.tv:6697");
+                curl_easy_setopt(c,CURLOPT_CONNECT_ONLY,1L);
+                curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,10L);
+                curl_easy_setopt(c,CURLOPT_TIMEOUT,12L);
+                curl_easy_setopt(c,CURLOPT_NOSIGNAL,1L);
+                curl_easy_setopt(c,CURLOPT_PROXY,"");
+                curl_easy_setopt(c,CURLOPT_XFERINFOFUNCTION,abort_cb);
+                curl_easy_setopt(c,CURLOPT_NOPROGRESS,0L);
+                rc=vt_tls_configure(c);
+                if(rc==CURLE_OK)rc=curl_easy_perform(c);
+                if(rc!=CURLE_OK){LOGW("chat: verified curl IRC failed code=%d",(int)rc);curl_easy_cleanup(c);transport.curl=NULL;}
+            }else rc=CURLE_OUT_OF_MEMORY;
+        }
+        if(rc!=CURLE_OK&&!prefer_direct&&!C.stop&&
+           (rc==CURLE_SSL_CACERT_BADFILE||rc==CURLE_SSL_CONNECT_ERROR||
+            rc==CURLE_PEER_FAILED_VERIFICATION||rc==CURLE_NOT_BUILT_IN||rc==CURLE_UNKNOWN_OPTION)){
+            rc=vt_irc_tls_open(&transport.direct,"irc.chat.twitch.tv",6697,&C.stop,irc_delay_ms);
+            if(rc==CURLE_OK)LOGI("chat: direct verified OpenSSL fallback connected");
+            else LOGW("chat: direct verified OpenSSL fallback failed code=%d",(int)rc);
+        }
+        if(rc==CURLE_OK&&!C.stop){
+            char hello[160];snprintf(hello,sizeof(hello),"CAP REQ :twitch.tv/tags twitch.tv/commands\r\nPASS SCHMOOPIIE\r\nNICK justinfan%d\r\nJOIN #%s\r\n",10000+rand()%80000,C.login);
+            ok=irc_send(&transport,hello)==0;
         }
         size_t have=0;unsigned long long last_rx=sceKernelGetProcessTimeWide();
-        int join_reported=0;
+        int join_reported=0;unsigned long long join_started=last_rx;
         while(ok&&C.running){
             char notice[160]="";pthread_mutex_lock(&C.lock);
             if(C.notice[0]){snprintf(notice,sizeof(notice),"%s",C.notice);C.notice[0]=0;}
             pthread_mutex_unlock(&C.lock);if(notice[0])push_system(notice);
-            if(room_id[0]&&!emotes_done){emotes_done=1;load_badges(room_id);load_7tv(room_id);load_extra_emotes(room_id);}
-            size_t got=0;CURLcode rc=curl_easy_recv(c,rbuf+have,sizeof(rbuf)-1-have,&got);
+            if(room_id[0]&&!emotes_done){emotes_done=1;load_badges(room_id);load_7tv(room_id);load_extra_emotes(room_id);if(join_reported)set_status(vt_msg("Conectado"));}
+            if(!join_reported&&sceKernelGetProcessTimeWide()-join_started>20000000ULL)break;
+            size_t got=0;CURLcode rc=irc_transport_recv(&transport,rbuf+have,sizeof(rbuf)-1-have,&got);
             if(rc==CURLE_AGAIN){
                 if(sceKernelGetProcessTimeWide()-last_rx>400000000ULL)break;
                 sceKernelDelayThread(30000);continue;
             }
             if(rc!=CURLE_OK||!got)break;
-            last_rx=sceKernelGetProcessTimeWide();backoff=1;have+=got;rbuf[have]=0;
+            last_rx=sceKernelGetProcessTimeWide();have+=got;rbuf[have]=0;
             char *start=rbuf,*nl;
             while((nl=strstr(start,"\r\n"))!=NULL){
                 *nl=0;
                 if(irc_parse(start,&line)==0){
-                    if(!strcmp(line.command,"PING")){char pong[513];snprintf(pong,sizeof(pong),"PONG :%.504s\r\n",line.trailing);if(irc_send(c,pong)<0)ok=0;}
+                    if(!strcmp(line.command,"PING")){char pong[513];snprintf(pong,sizeof(pong),"PONG :%.504s\r\n",line.trailing);if(irc_send(&transport,pong)<0)ok=0;}
                     else if(!strcmp(line.command,"ROOMSTATE")){
                         if(!room_id[0])irc_tag(&line,"room-id",room_id,sizeof(room_id));
-                    }else if(!strcmp(line.command,"JOIN")){
-                        if(!join_reported){join_reported=1;set_status(vt_msg("Conectado"));push_system(vt_msg("Conectado al chat"));}
+                        if(!join_reported){join_reported=1;backoff=1;set_status(vt_msg("Conectado"));push_system(vt_msg("Conectado al chat"));}
+                    }else if(!strcmp(line.command,"JOIN")||!strcmp(line.command,"366")){
+                        if(!join_reported){join_reported=1;backoff=1;set_status(vt_msg("Conectado"));push_system(vt_msg("Conectado al chat"));}
                         /* Sending is independent of the anonymous JOIN event. */
                     }else if(!strcmp(line.command,"RECONNECT"))ok=0;
                     else if(!strcmp(line.command,"CLEARCHAT")&&!line.has_trailing)push_system(vt_msg("El chat ha sido borrado por un moderador"));
@@ -977,9 +1007,12 @@ static void *chat_thread(void *argp)
             }
             have=strlen(start);memmove(rbuf,start,have+1);if(have>=sizeof(rbuf)-1)have=0;
         }
-        if(c)curl_easy_cleanup(c);
+        if(rc==CURLE_OK&&!join_reported)prefer_direct=!transport.direct.ssl;
+        else if(join_reported)prefer_direct=transport.direct.ssl!=NULL;
+        irc_transport_close(&transport);
         if(!C.running)break;
-        set_status(vt_msg("Chat desconectado, reintentando en %d s..."),backoff);
+        if(rc!=CURLE_OK)set_status(vt_lang_current()==2?"Chat: conexão falhou (%d), nova tentativa em %d s":vt_lang_current()==1?"Chat: conexión falló (%d), reintento en %d s":"Chat: connection failed (%d), retry in %d s",(int)rc,backoff);
+        else set_status(vt_msg("Chat desconectado, reintentando en %d s..."),backoff);
         for(int i=0;i<backoff*10&&C.running;i++)sceKernelDelayThread(100000);
         if(backoff<30)backoff*=2;
     }

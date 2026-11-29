@@ -53,12 +53,16 @@ with tempfile.TemporaryDirectory() as tmp:
     flags=subprocess.check_output(["pkg-config","--cflags","--libs","libcurl","openssl"],text=True).split()
     binary=p/"test"
     run("gcc","-Wall","-Wextra","-Werror","-I"+str(root/"src"),"-I"+str(p),str(root/"tests/tls_negative_test.c"),str(root/"src/tls_trust.c"),"-o",str(binary),*flags)
+    direct=p/"direct-test"
+    run("gcc","-Wall","-Wextra","-Werror","-I"+str(root/"src"),"-I"+str(p),str(root/"tests/irc_tls_test.c"),str(root/"src/irc_tls.c"),str(root/"src/tls_trust.c"),"-o",str(direct),*flags)
     for name,authority,host,expired,expected in [("valid",ca,"localhost",False,0),("hostname",ca,"wrong.invalid",False,60),("expired",ca,"localhost",True,60),("rogue",rogue,"localhost",False,60)]:
         key,crt=leaf(p,name,authority,host,expired)
         server=http.server.HTTPServer(("127.0.0.1",0),Handler)
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(crt,key);server.socket=ctx.wrap_socket(server.socket,server_side=True)
         t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
-        try: run(str(binary),"https://localhost:"+str(server.server_port)+"/",str(expected))
+        try:
+            run(str(binary),"https://localhost:"+str(server.server_port)+"/",str(expected))
+            run(str(direct),str(server.server_port),str(expected))
         finally: server.shutdown();server.server_close();t.join()
 print("PASS valid TLS; rejected hostname mismatch, expired certificate and untrusted CA")
