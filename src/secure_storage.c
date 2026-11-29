@@ -76,6 +76,23 @@ done:
     if(rc<0)secure_storage_lock();
     return rc;
 }
+/* Device-mode records use a different file and an independent random key.
+ * Never replace an active password vault key. */
+int secure_storage_open_device(const char *path,const unsigned char device_key[32],int create){
+    unsigned char r[FILE_LEN];auth_t tmp={0};int rc=-1;
+    if(ready||!device_key)return -1;
+    int found=read_record(path,r);
+    if(found==0)memcpy(salt,r+8,SALT_LEN);
+    else if(found==1&&create){if(random_bytes(salt,SALT_LEN)<0)goto done;}
+    else goto done;
+    memcpy(key,device_key,KEY_LEN);
+    if(found==0&&decrypt_record(r,&tmp)<0)goto done;
+    ready=1;rc=0;
+done:
+    secure_storage_wipe(&tmp,sizeof(tmp));secure_storage_wipe(r,sizeof(r));
+    if(rc<0)secure_storage_lock();
+    return rc;
+}
 int secure_storage_load(const char *path,auth_t *out){
     unsigned char r[FILE_LEN];int rc=-1;
     secure_storage_wipe(out,sizeof(*out));

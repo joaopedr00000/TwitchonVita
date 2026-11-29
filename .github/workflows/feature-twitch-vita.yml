@@ -57,6 +57,8 @@ jobs:
           sudo apt-get install -y -qq libssl-dev
           gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc tests/secure_storage_test.c src/secure_storage.c -o /tmp/vt-vault-test $(pkg-config --cflags --libs openssl)
           /tmp/vt-vault-test
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc tests/device_session_test.c src/device_session.c src/secure_storage.c -o /tmp/vt-device-session-test $(pkg-config --cflags --libs openssl)
+          /tmp/vt-device-session-test
       - name: Test log privacy and negative TLS cases
         run: |
           set -euo pipefail

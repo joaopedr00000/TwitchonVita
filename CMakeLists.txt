@@ -33,6 +33,7 @@ add_executable(${PROJECT_NAME}
   src/json.c
   src/auth.c
   src/secure_storage.c
+  src/device_session.c
   src/task.c
   src/images.c
   src/image_decode.c
