@@ -33,6 +33,11 @@ int main(void){
     assert(!strcmp(streams[1].game_id,"42"));
     assert(twitch_category_matches(&streams[2],"","Test Category"));
     assert(!twitch_category_matches(&streams[1],"","Test Category"));
+    count=twitch_parse_category_streams("{\"data\":[{\"user_login\":\"one\",\"game_id\":\"42\",\"game_name\":\"Test Category\"},{\"user_login\":\"two\",\"game_id\":\"99\",\"game_name\":\"Other\"}]}",streams,4);
+    assert(count==2 && twitch_filter_category(streams,count,"42","Test Category")==1);
+    char error[160];
+    count=twitch_parse_list("{\"data\":{\"game\":{\"streams\":{\"edges\":[{\"node\":{\"broadcaster\":{\"login\":\"one\"},\"game\":{\"id\":\"42\",\"displayName\":\"Test Category\"}}},{\"node\":{\"broadcaster\":{\"login\":\"two\"},\"game\":{\"id\":\"99\",\"displayName\":\"Other\"}}}]}}}}",TW_LIST_CATEGORY,streams,4,error,sizeof(error));
+    assert(count==2 && twitch_filter_category(streams,count,"42","Test Category")==1);
     puts("PASS Explore language filters, GQL and Helix category parsing, strict category matching");
     return 0;
 }
