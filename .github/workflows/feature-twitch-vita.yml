@@ -16,6 +16,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Test vault idle timeout policy
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/security_idle_test.c -o /tmp/vt-security-idle
+          /tmp/vt-security-idle
       - name: Scan tracked text for recognizable secrets
         run: python3 tests/secret_scan.py
       - name: Static analysis of portable C modules

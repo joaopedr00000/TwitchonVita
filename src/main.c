@@ -38,6 +38,7 @@
 #include "ime_utf8.h"
 #include "ime_guard.h"
 #include "secure_storage.h"
+#include "security_idle.h"
 #include "net_policy.h"
 #include "playback_policy.h"
 
@@ -102,6 +103,7 @@ static const char *region_title(void){
 }
 static int g_profile=VT_PROFILE_BALANCED, g_auto_quality=0, g_diag=0, g_volume=100, g_remember=0;
 static int g_private,g_log_diagnostic,g_lock_minutes;
+static uint64_t g_security_player_return;
 static unsigned g_external=VT_EXT_ALL;
 static unsigned long long g_auth_last_check;
 static int g_touch_manual_scroll = 0;
@@ -1548,6 +1550,7 @@ static void account_clear(int erase){
 static int security_player_run(player_params_t *pp,char *err,int errlen){
     pp->idle_lock_minutes=g_remember&&secure_storage_ready()?g_lock_minutes:0;
     int rc=player_run(pp,err,errlen);
+    g_security_player_return=sceKernelGetProcessTimeWide();
     if(rc==PLAYER_SECURITY_LOCK){account_clear(0);toast(privacy_text("Cofre bloqueado por inatividade","Bóveda bloqueada por inactividad","Vault locked due to inactivity"));return 0;}
     return rc;
 }
@@ -2952,8 +2955,9 @@ int main(void)
     for (;;) {
         ui_input_poll(&g_in);
         unsigned long long now_activity=sceKernelGetProcessTimeWide();
+        if(g_security_player_return>last_activity)last_activity=g_security_player_return;
         if(g_in.held||g_in.touch_down||play_state!=PLAY_IDLE)last_activity=now_activity;
-        if(g_lock_minutes&&g_remember&&secure_storage_ready()&&play_state==PLAY_IDLE&&now_activity-last_activity>(unsigned long long)g_lock_minutes*60000000ULL){account_clear(0);last_activity=now_activity;}
+        if(g_remember&&secure_storage_ready()&&play_state==PLAY_IDLE&&security_idle_expired(now_activity,last_activity,g_lock_minutes)){account_clear(0);last_activity=now_activity;}
         if(play_state!=PLAY_IDLE){
             sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
             play_tick();

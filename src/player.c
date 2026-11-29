@@ -11,6 +11,7 @@
  * (NetStream ships a modified WebMAF build of it, not usable here).
  */
 #include "player.h"
+#include "security_idle.h"
 #include "seek_burst.h"
 #include "adts.h"
 #include "chat.h"
@@ -1178,7 +1179,7 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
 
         ui_input_poll(&input);
         if(input.held||input.touch_down)security_last_input=now_us;
-        if(pp->idle_lock_minutes>0&&now_us>=security_last_input&&now_us-security_last_input>=(uint64_t)pp->idle_lock_minutes*60000000ULL){ret=PLAYER_SECURITY_LOCK;break;}
+        if(security_idle_expired(now_us,security_last_input,pp->idle_lock_minutes)){ret=PLAYER_SECURITY_LOCK;break;}
         unsigned pressed=input.pressed;
         unsigned new_buttons=input.held & ~previous_held;
         previous_held=input.held;
