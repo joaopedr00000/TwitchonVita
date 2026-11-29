@@ -1,13 +1,19 @@
 #include "json.h"
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <errno.h>
 
 #define MAX_DEPTH 64
+#define MAX_NODES 50000
+#define MAX_JSON_BYTES (16u*1024u*1024u)
 
 typedef struct {
     const char *p;
     int depth;
+    unsigned nodes;
 } parser_t;
+static void wipe_string(char *s){if(s){size_t n=strlen(s);volatile char *p=s;while(n--)*p++=0;free(s);}}
 
 static void skip_ws(parser_t *ps)
 {
@@ -74,6 +80,7 @@ static char *parse_string(parser_t *ps)
     const char *p = s;
     while (p < e) {
         if (*p != '\\') {
+            if((unsigned char)*p<32)goto invalid;
             out[n++] = *p++;
             continue;
         }
@@ -86,7 +93,7 @@ static char *parse_string(parser_t *ps)
         case 'f': out[n++] = '\f'; p++; break;
         case 'u': {
             unsigned cp;
-            if (e - p < 5 || hex4(p + 1, &cp) < 0) { p++; break; }
+            if(e-p<5||hex4(p+1,&cp)<0)goto invalid;
             p += 5;
             if (cp >= 0xD800 && cp < 0xDC00 && e - p >= 6 && p[0] == '\\' && p[1] == 'u') {
                 unsigned lo;
@@ -95,16 +102,21 @@ static char *parse_string(parser_t *ps)
                     p += 6;
                 }
             }
+            if(cp==0||(cp>=0xD800&&cp<0xE000))goto invalid;
             /* \uXXXX is 6 input bytes, at most 4 output bytes (surrogate pair: 12 -> 4) */
             n += utf8_put(out + n, cp);
             break;
         }
-        default: out[n++] = *p++; break; /* \" \\ \/ */
+        case '"':case '\\':case '/':out[n++]=*p++;break;
+        default:goto invalid;
         }
     }
     out[n] = 0;
     ps->p = e + 1;
     return out;
+invalid:
+    {volatile char *w=out;size_t bytes=(size_t)(e-s)+1;while(bytes--)*w++=0;}
+    free(out);return NULL;
 }
 
 static json_t *parse_value(parser_t *ps);
@@ -132,11 +144,11 @@ static json_t *parse_container(parser_t *ps, int is_obj)
             if (*ps->p != '"' || !(key = parse_string(ps)))
                 goto fail;
             skip_ws(ps);
-            if (*ps->p != ':') { free(key); goto fail; }
+            if (*ps->p != ':') { wipe_string(key); goto fail; }
             ps->p++;
         }
         json_t *v = parse_value(ps);
-        if (!v) { free(key); goto fail; }
+        if (!v) { wipe_string(key); goto fail; }
         v->key = key;
         *tail = v;
         tail = &v->next;
@@ -155,6 +167,7 @@ fail:
 
 static json_t *parse_value(parser_t *ps)
 {
+    if(++ps->nodes>MAX_NODES)return NULL;
     skip_ws(ps);
     char c = *ps->p;
     if (c == '{' || c == '[')
@@ -176,9 +189,8 @@ static json_t *parse_value(parser_t *ps)
     }
     if (c == '-' || (c >= '0' && c <= '9')) {
         char *end;
-        double d = strtod(ps->p, &end);
-        if (end == ps->p)
-            return NULL;
+        errno=0;double d = strtod(ps->p, &end);
+        if(end==ps->p||!isfinite(d)||errno==ERANGE)return NULL;
         ps->p = end;
         json_t *j = node_new(JSON_NUMBER);
         if (j) j->num = d;
@@ -189,10 +201,9 @@ static json_t *parse_value(parser_t *ps)
 
 json_t *json_parse(const char *text)
 {
-    if (!text)
-        return NULL;
-    parser_t ps = { text, 0 };
-    return parse_value(&ps);
+    if(!text||strlen(text)>MAX_JSON_BYTES)return NULL;
+    parser_t ps={text,0,0};json_t *root=parse_value(&ps);skip_ws(&ps);
+    if(*ps.p){json_free(root);return NULL;}return root;
 }
 
 void json_free(json_t *j)
@@ -200,8 +211,8 @@ void json_free(json_t *j)
     while (j) {
         json_t *n = j->next;
         json_free(j->child);
-        free(j->key);
-        free(j->str);
+        wipe_string(j->key);
+        wipe_string(j->str);
         free(j);
         j = n;
     }
@@ -219,7 +230,7 @@ json_t *json_get(const json_t *j, const char *key)
 
 json_t *json_at(const json_t *j, int index)
 {
-    if (!j || (j->type != JSON_ARRAY && j->type != JSON_OBJECT))
+    if (!j || index<0 || (j->type != JSON_ARRAY && j->type != JSON_OBJECT))
         return NULL;
     json_t *c = j->child;
     while (c && index-- > 0)

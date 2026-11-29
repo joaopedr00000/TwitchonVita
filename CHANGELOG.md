@@ -10,3 +10,5 @@
 - Add HTTPS domain allowlist, bounded image/emote fallback, validated redirects, last HTTP transport status, access-token revocation API and minimized legacy chat scopes.
 
 - Add private mode, individual external service switches, actual HTTP/vault status, access-token revocation UI, local deletion, diagnostic log controls, manual vault lock and home inactivity lock.
+
+- Bound JSON DOM size, reject malformed strings and trailing content, clear freed strings, guard TS PES/AU memory growth, validate MP4 sample offsets and allocation failures, reject unsafe live playlist sequences/durations. Add parser fuzzing, log privacy and host negative TLS tests.

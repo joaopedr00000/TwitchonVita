@@ -6,6 +6,7 @@
 #include "ts_demux.h"
 
 #define TS_PKT 188
+#define VT_ES_LIMIT (4u*1024u*1024u)
 #define MAX_JUMP (10LL * 90000) /* >10 s jump => new timeline */
 #define FRAME_GAP 3003          /* ~1 frame at 29.97 fps, used to stitch timelines */
 
@@ -52,8 +53,9 @@ static int video_append(ts_demux_t *d, const uint8_t *data, int size, int64_t pt
         d->vts[d->nvts].dts = dts;
         d->nvts++;
     }
-    if (buf_append(&d->ves, data, (size_t)size) < 0)
-        return 0;
+    if(size<0||d->ves.size>VT_ES_LIMIT||(size_t)size>VT_ES_LIMIT-d->ves.size||buf_append(&d->ves,data,(size_t)size)<0){
+        buf_reset(&d->ves);d->ves_scan=0;d->nvts=0;return -1;
+    }
 
     size_t i = d->ves_scan;
     while (i + 4 <= d->ves.size) {
@@ -184,6 +186,7 @@ static void parse_pat(ts_demux_t *d, const uint8_t *p, int len)
     if (len < 1)
         return;
     int ptr = p[0];
+    if(ptr>=len)return;
     p += 1 + ptr;
     len -= 1 + ptr;
     if (len < 8 || p[0] != 0x00)
@@ -207,6 +210,7 @@ static void parse_pmt(ts_demux_t *d, const uint8_t *p, int len)
     if (len < 1)
         return;
     int ptr = p[0];
+    if(ptr>=len)return;
     p += 1 + ptr;
     len -= 1 + ptr;
     if (len < 12 || p[0] != 0x02)
@@ -265,8 +269,9 @@ static int handle_packet(ts_demux_t *d, const uint8_t *p)
             d->pes_active[idx] = 1;
             buf_reset(&d->pes[idx]);
         }
-        if (d->pes_active[idx])
-            buf_append(&d->pes[idx], pl, (size_t)len);
+        if(d->pes_active[idx]&&(d->pes[idx].size>VT_ES_LIMIT||(size_t)len>VT_ES_LIMIT-d->pes[idx].size||buf_append(&d->pes[idx],pl,(size_t)len)<0)){
+            d->pes_active[idx]=0;buf_reset(&d->pes[idx]);return -1;
+        }
         return 0;
     }
     return 0;
@@ -274,6 +279,8 @@ static int handle_packet(ts_demux_t *d, const uint8_t *p)
 
 int ts_demux_feed(ts_demux_t *d, const uint8_t *data, size_t len)
 {
+    if(!d||(len&&!data)||d->carry_len<0||d->carry_len>=TS_PKT)return -1;
+    if(!len)return 0;
     size_t i = 0;
 
     /* complete a packet left over from the previous call */

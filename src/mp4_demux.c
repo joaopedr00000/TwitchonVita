@@ -4,6 +4,8 @@
 
 #define MAX_JUMP (10LL * 90000) /* >10 s jump => new timeline (as ts_demux) */
 #define FRAME_GAP 3003
+#define VT_SAMPLE_LIMIT (4u*1024u*1024u)
+#define VT_MAX_DECODE_TICKS (INT64_MAX/90000/4)
 
 /* ------------------------------------------------------------- helpers */
 
@@ -21,13 +23,13 @@ typedef struct {
 /* Reads the box at *pos within [base, base+len). Returns 0 and advances *pos. */
 static int next_box(const uint8_t *base, size_t len, size_t *pos, box_t *b)
 {
-    if (*pos + 8 > len)
+    if (*pos>len||len-*pos<8)
         return -1;
     const uint8_t *h = base + *pos;
     uint64_t size = rd32(h);
     size_t hdr = 8;
     if (size == 1) {
-        if (*pos + 16 > len)
+        if (len-*pos<16)
             return -1;
         size = rd64(h + 8);
         hdr = 16;
@@ -98,8 +100,7 @@ static void parse_avcc(mp4_demux_t *d, const uint8_t *p, size_t n)
             off += 2;
             if (off + l > n)
                 return;
-            buf_append(&d->ps, sc, 4);
-            buf_append(&d->ps, p + off, l);
+            if(d->ps.size>VT_SAMPLE_LIMIT||l+4>VT_SAMPLE_LIMIT-d->ps.size||buf_append(&d->ps,sc,4)<0||buf_append(&d->ps,p+off,l)<0){buf_reset(&d->ps);d->nal_len_size=0;return;}
             off += l;
         }
     }
@@ -241,6 +242,9 @@ static void fix_timestamps(mp4_demux_t *d, int64_t *pts, int64_t *dts)
 
 static int64_t to90k(int64_t t, uint32_t timescale)
 {
+    if(!timescale)return 0;
+    if(t>VT_MAX_DECODE_TICKS)t=VT_MAX_DECODE_TICKS;
+    if(t< -VT_MAX_DECODE_TICKS)t= -VT_MAX_DECODE_TICKS;
     if (timescale == 90000)
         return t;
     /* split to avoid overflow with large decode times */
@@ -252,7 +256,7 @@ static int emit_video(mp4_demux_t *d, const uint8_t *s, size_t n, int sync, int6
     static const uint8_t sc[4] = { 0, 0, 0, 1 };
     int ls = d->nal_len_size;
     int has_idr = 0;
-
+    if(ls<1||ls>4||n>VT_SAMPLE_LIMIT)return -1;
     buf_reset(&d->au);
     for (size_t off = 0; off + (size_t)ls <= n;) {
         size_t l = 0;
@@ -267,8 +271,7 @@ static int emit_video(mp4_demux_t *d, const uint8_t *s, size_t n, int sync, int6
         off += l;
     }
     /* keyframes carry the parameter sets in-band for the hardware decoder */
-    if ((has_idr || sync) && d->ps.size)
-        buf_append(&d->au, d->ps.data, d->ps.size);
+    if((has_idr||sync)&&d->ps.size&&buf_append(&d->au,d->ps.data,d->ps.size)<0)return -1;
     for (size_t off = 0; off + (size_t)ls <= n;) {
         size_t l = 0;
         for (int k = 0; k < ls; k++)
@@ -276,8 +279,7 @@ static int emit_video(mp4_demux_t *d, const uint8_t *s, size_t n, int sync, int6
         off += (size_t)ls;
         if (l == 0 || l > n - off)
             break;
-        buf_append(&d->au, sc, 4);
-        buf_append(&d->au, s + off, l);
+        if(d->au.size>VT_SAMPLE_LIMIT||l+4>VT_SAMPLE_LIMIT-d->au.size||buf_append(&d->au,sc,4)<0||buf_append(&d->au,s+off,l)<0)return -1;
         off += l;
     }
     if (!d->au.size || !d->cb)
@@ -287,6 +289,7 @@ static int emit_video(mp4_demux_t *d, const uint8_t *s, size_t n, int sync, int6
 
 static int emit_audio(mp4_demux_t *d, const uint8_t *s, size_t n, int64_t pts)
 {
+    if(n>0x1FFF-7)return -1;
     size_t fl = n + 7;
     if (!d->aac_object || fl > 0x1FFF || !d->cb)
         return 0;
@@ -299,8 +302,7 @@ static int emit_audio(mp4_demux_t *d, const uint8_t *s, size_t n, int64_t pts)
     h[5] = (uint8_t)((fl & 7) << 5 | 0x1F);
     h[6] = 0xFC;
     buf_reset(&d->au);
-    buf_append(&d->au, h, 7);
-    buf_append(&d->au, s, n);
+    if(buf_append(&d->au,h,7)<0||buf_append(&d->au,s,n)<0)return -1;
     return d->cb(d->user, TS_STREAM_AUDIO, d->au.data, (int)d->au.size, pts, pts);
 }
 
@@ -331,8 +333,11 @@ static int parse_traf(mp4_demux_t *d, const uint8_t *seg, size_t seg_len, const 
     if (tf & 0x20) { if (o + 4 > tfhd.len) return 0; def_flags = rd32(tfhd.p + o); o += 4; }
 
     int64_t dt = 0;
-    if (find_box(p, n, "tfdt", &b) == 0 && b.len >= 8)
-        dt = b.p[0] == 1 && b.len >= 12 ? (int64_t)rd64(b.p + 4) : (int64_t)rd32(b.p + 4);
+    if(find_box(p,n,"tfdt",&b)==0&&b.len>=8){
+        uint64_t raw=b.p[0]==1&&b.len>=12?rd64(b.p+4):rd32(b.p+4);
+        if(raw>(uint64_t)VT_MAX_DECODE_TICKS)return -1;dt=(int64_t)raw;
+    }
+    if(!t->timescale)return -1;
 
     /* one or more trun boxes */
     size_t pos = 0;
@@ -341,13 +346,16 @@ static int parse_traf(mp4_demux_t *d, const uint8_t *seg, size_t seg_len, const 
             continue;
         uint32_t fl = rd32(b.p) & 0xFFFFFF;
         uint32_t count = rd32(b.p + 4);
+        if(count>20000)return -1;
         size_t q = 8;
         const uint8_t *data = base;
         if (fl & 0x01) {
             if (q + 4 > b.len) return 0;
             int32_t off = (int32_t)rd32(b.p + q);
             q += 4;
-            data = base + off;
+            int64_t relative=(int64_t)(base-seg)+(int64_t)off;
+            if(relative<0||(uint64_t)relative>seg_len)return -1;
+            data=seg+(size_t)relative;
         }
         uint32_t first_flags = def_flags;
         int have_first = 0;
@@ -364,8 +372,8 @@ static int parse_traf(mp4_demux_t *d, const uint8_t *seg, size_t seg_len, const 
             if (fl & 0x200) { if (q + 4 > b.len) return 0; size = rd32(b.p + q); q += 4; }
             if (fl & 0x400) { if (q + 4 > b.len) return 0; sflags = rd32(b.p + q); q += 4; }
             if (fl & 0x800) { if (q + 4 > b.len) return 0; cto = (int32_t)rd32(b.p + q); q += 4; }
-            if (data < seg || data + size > seg + seg_len)
-                return 0; /* sample outside the segment: stop this run */
+            if((size_t)(data-seg)>seg_len||size>seg_len-(size_t)(data-seg)||size>VT_SAMPLE_LIMIT||dt>VT_MAX_DECODE_TICKS-dur)
+                return -1;
             int64_t dts = to90k(dt, t->timescale);
             int64_t pts = to90k(dt + cto, t->timescale);
             fix_timestamps(d, &pts, &dts);

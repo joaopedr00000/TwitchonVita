@@ -32,6 +32,23 @@ jobs:
           sudo apt-get install -y -qq libssl-dev
           gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc tests/secure_storage_test.c src/secure_storage.c -o /tmp/vt-vault-test $(pkg-config --cflags --libs openssl)
           /tmp/vt-vault-test
+      - name: Test log privacy and negative TLS cases
+        run: |
+          set -euo pipefail
+          gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/log_privacy_test.c src/log.c -o /tmp/vt-log-test
+          /tmp/vt-log-test
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libcurl4-openssl-dev libssl-dev
+          python3 tests/tls_negative_test.py
+      - name: Parser fuzzing under ASan and UBSan
+        run: |
+          set -euo pipefail
+          clang -std=gnu11 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc tests/parser_fuzz.c src/json.c src/m3u8.c src/ts_demux.c src/mp4_demux.c -o /tmp/vt-parser-fuzz -lm
+          mkdir -p /tmp/vt-fuzz-corpus
+          printf '%s' '{"data":{"token":"abc"}}' > /tmp/vt-fuzz-corpus/json
+          printf '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,live\nsegment.ts\n' > /tmp/vt-fuzz-corpus/hls
+          printf '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=640x360\nhttps://usher.ttvnw.net/test.m3u8\n' > /tmp/vt-fuzz-corpus/master
+          /tmp/vt-parser-fuzz -runs=4000 -max_len=65536 -timeout=5 /tmp/vt-fuzz-corpus
       - name: 19 locale catalogs + multilingual keyboard conversion
         run: |
           set -euo pipefail

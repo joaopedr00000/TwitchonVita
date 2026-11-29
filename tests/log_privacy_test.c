@@ -1,0 +1,16 @@
+#include "log.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+int main(void){
+    const char *a="/tmp/vt-log-test.txt",*b="/tmp/vt-log-prev.txt",*e="/tmp/vt-log-export.txt";
+    remove(a);remove(b);remove(e);log_open(a,b);log_set_diagnostic(1);
+    LOGI("OAuth secret=%s","test-secret-that-must-never-be-written");
+    LOGI("numeric event=%d",12345);
+    log_set_private(1);LOGE("private event=%d",99887);log_set_private(0);
+    assert(log_export(e)==0);FILE *f=fopen(e,"r");assert(f);char out[1024];size_t n=fread(out,1,sizeof(out)-1,f);out[n]=0;fclose(f);
+    assert(!strstr(out,"test-secret-that-must-never-be-written"));
+    assert(!strstr(out,"99887"));assert(strstr(out,"12345"));
+    assert(log_clear()==0);assert(log_tail(out,sizeof(out))==0&&!out[0]);log_close();
+    remove(a);remove(b);remove(e);return 0;
+}

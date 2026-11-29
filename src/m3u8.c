@@ -1,4 +1,6 @@
 #include "m3u8.h"
+#include <limits.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -197,7 +199,9 @@ int m3u8_parse_media(const char *text, const char *base_url, m3u8_media_t *out)
         if (!strncmp(line, "#EXT-X-TARGETDURATION:", 22)) {
             out->target_duration = (float)atof(line + 22);
         } else if (!strncmp(line, "#EXT-X-MEDIA-SEQUENCE:", 22)) {
-            out->media_sequence = atoll(line + 22);
+            char *end;errno=0;long long seq=strtoll(line+22,&end,10);
+            if(errno||end==line+22||*end||seq<0||seq>LLONG_MAX-1000000)return -1;
+            out->media_sequence=seq;
         } else if (!strncmp(line, "#EXT-X-DISCONTINUITY", 20) && line[20] == 0) {
             disc = 1;
         } else if (!strncmp(line, "#EXT-X-MAP:", 11)) {
@@ -234,6 +238,7 @@ int m3u8_parse_media(const char *text, const char *base_url, m3u8_media_t *out)
             program_date=utc_time(line+25);
         } else if (!strncmp(line, "#EXTINF:", 8)) {
             dur = (float)atof(line + 8);
+            if(!(dur>0&&dur<3600))return -1;
             const char *title = strchr(line, ',');
             title = title ? title + 1 : "";
             is_ad = amazon_title(title);
@@ -253,13 +258,13 @@ int m3u8_parse_media(const char *text, const char *base_url, m3u8_media_t *out)
                 resolve_url(base_url, line, s->url, sizeof(s->url));
             }
             if(have_inf && program_date>=0)program_date+=dur;
-            idx++;
+            if(++idx>1000000)return -1;
             disc = 0;
             is_ad = 0;
             have_inf = 0;
         }
     }
-    if (out->target_duration <= 0)
+    if (!(out->target_duration>0&&out->target_duration<3600))
         out->target_duration = 2;
     return 0;
 }
