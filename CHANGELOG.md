@@ -8,3 +8,5 @@
 - Add password-protected AES-256-GCM vault, legacy migration with authenticated readback, temporary sessions by default and basic security/privacy settings. Hardware compatibility and automatic locking remain pending.
 
 - Add HTTPS domain allowlist, bounded image/emote fallback, validated redirects, last HTTP transport status, access-token revocation API and minimized legacy chat scopes.
+
+- Add private mode, individual external service switches, actual HTTP/vault status, access-token revocation UI, local deletion, diagnostic log controls, manual vault lock and home inactivity lock.

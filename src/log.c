@@ -26,6 +26,10 @@ static FILE *g_f;
 static long g_written;
 static int g_full;
 static unsigned long long g_last_flush;
+static char current_path[512],previous_path[512];
+static int diagnostic,private_mode;
+void log_set_diagnostic(int on){__atomic_store_n(&diagnostic,!!on,__ATOMIC_RELAXED);}
+void log_set_private(int on){__atomic_store_n(&private_mode,!!on,__ATOMIC_RELAXED);}
 
 void log_open(const char *path, const char *prev_path)
 {
@@ -38,6 +42,7 @@ void log_open(const char *path, const char *prev_path)
     remove(prev_path);
     rename(path, prev_path);
 #endif
+    snprintf(current_path,sizeof(current_path),"%s",path);snprintf(previous_path,sizeof(previous_path),"%s",prev_path);
     g_f = fopen(path, "w");
     g_written = 0;
     g_full = 0;
@@ -68,6 +73,7 @@ static int numeric_format(const char *fmt)
 }
 void log_write(char level, const char *fmt, ...)
 {
+    if(__atomic_load_n(&private_mode,__ATOMIC_RELAXED)||(level=='I'&&!__atomic_load_n(&diagnostic,__ATOMIC_RELAXED)))return;
     char line[512];
     unsigned long long ms = now_ms();
     int n = snprintf(line, sizeof(line), "[%5llu.%03llu] %c ", ms / 1000ULL, ms % 1000ULL, level);
@@ -111,4 +117,44 @@ const char *log_url(const char *url, char *out, int cap)
     (void)url;
     if(cap>0)snprintf(out,(size_t)cap,"[URL redacted]");
     return out;
+}
+
+int log_clear(void){
+    LOCK();
+    if(g_f)fclose(g_f);
+    g_f=NULL;
+    remove(previous_path);remove(current_path);
+    g_f=fopen(current_path,"w");g_written=0;g_full=0;
+    int ok=g_f!=NULL;UNLOCK();return ok?0:-1;
+}
+int log_tail(char *out,size_t cap){
+    if(!out||cap<2)return -1;
+    out[0]=0;LOCK();if(g_f)fflush(g_f);
+    FILE *f=fopen(current_path,"rb");int rc=-1;
+    if(f){
+        if(fseek(f,0,SEEK_END)==0){
+            long size=ftell(f);if(size>=0){
+                long start=size>(long)(cap-1)?size-(long)(cap-1):0;
+                if(fseek(f,start,SEEK_SET)==0){size_t n=fread(out,1,cap-1,f);out[n]=0;rc=0;}
+            }
+        }fclose(f);
+    }UNLOCK();return rc;
+}
+int log_export(const char *path){
+    if(!path||!strcmp(path,current_path)||!strcmp(path,previous_path))return -1;
+    char temp[512],buf[4096];int n=snprintf(temp,sizeof(temp),"%s.tmp",path);
+    if(n<0||n>=(int)sizeof(temp))return -1;
+    LOCK();if(g_f)fflush(g_f);FILE *out=fopen(temp,"wb");int ok=out!=NULL;
+    const char *sources[]={previous_path,current_path};
+    for(int i=0;i<2&&ok;i++){
+        FILE *in=fopen(sources[i],"rb");if(!in)continue;
+        size_t remaining=LOG_MAX_BYTES;while(remaining){
+            size_t k=fread(buf,1,remaining<sizeof(buf)?remaining:sizeof(buf),in);
+            if(!k){if(ferror(in))ok=0;break;}if(fwrite(buf,1,k,out)!=k){ok=0;break;}remaining-=k;
+        }fclose(in);
+    }
+    if(out&&fclose(out)!=0)ok=0;
+    if(ok&&rename(temp,path)!=0)ok=0;
+    if(!ok)remove(temp);
+    UNLOCK();return ok?0:-1;
 }

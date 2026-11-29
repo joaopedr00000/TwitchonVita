@@ -38,6 +38,7 @@
 #include "ime_utf8.h"
 #include "ime_guard.h"
 #include "secure_storage.h"
+#include "net_policy.h"
 #include "playback_policy.h"
 
 int _newlib_heap_size_user = 96 * 1024 * 1024;
@@ -100,6 +101,8 @@ static const char *region_title(void){
     int i=vt_lang_current();return i>=0&&i<19?labels[i]:labels[0];
 }
 static int g_profile=VT_PROFILE_BALANCED, g_auto_quality=0, g_diag=0, g_volume=100, g_remember=0;
+static int g_private,g_log_diagnostic,g_lock_minutes;
+static unsigned g_external=VT_EXT_ALL;
 static unsigned long long g_auth_last_check;
 static int g_touch_manual_scroll = 0;
 static int g_tv_layout=0,g_follow_offline=0;
@@ -199,6 +202,7 @@ static void saved_load(void){
     }fclose(fp);
 }
 static int saved_toggle(const char *login,const char *display,const char *avatar){
+    if(g_private)return -1;
     char url[96];if(twitch_channel_url(login,url,sizeof(url))<0)return -1;
     int n=saved_n,at=-1;memcpy(saved_work,saved_channels,(size_t)n*sizeof(saved_work[0]));
     for(int i=0;i<n;i++)if(!strcmp(saved_work[i].login,login))at=i;
@@ -284,6 +288,10 @@ static void settings_load(void)
         else if (!strncmp(line, "diag=", 5)) g_diag=atoi(line+5)!=0;
         else if (!strncmp(line, "volume=", 7)) {int v=atoi(line+7);if(v>=0&&v<=100)g_volume=v;}
         else if (!strncmp(line, "remember=", 9)) g_remember=atoi(line+9)!=0;
+        else if(!strncmp(line,"private=",8))g_private=atoi(line+8)!=0;
+        else if(!strncmp(line,"external=",9))g_external=(unsigned)atoi(line+9)&VT_EXT_ALL;
+        else if(!strncmp(line,"log_diagnostic=",15))g_log_diagnostic=atoi(line+15)!=0;
+        else if(!strncmp(line,"lock_minutes=",13)){int v=atoi(line+13);if(v==0||v==1||v==5||v==10||v==30)g_lock_minutes=v;}
         else if (!strncmp(line,"tv_layout=",10))g_tv_layout=atoi(line+10)!=0;
         else if (!strncmp(line,"following_filter=",17)){int mode=atoi(line+17);g_follow_offline=mode>=0&&mode<=2?mode:0;}
         else if (!strncmp(line, "touch=", 6))
@@ -304,6 +312,7 @@ static void settings_save(void)
             vt_lang_code(vt_lang_current()), ui_touch_enabled());
     fprintf(f,"profile=%d\nauto_quality=%d\ndiag=%d\nvolume=%d\nremember=%d\n",g_profile,g_auto_quality,g_diag,g_volume,g_remember);
     fprintf(f,"region=%s\nquality_flow=3\ntv_layout=%d\nfollowing_filter=%d\n",region_codes[g_region],g_tv_layout,g_follow_offline);
+    fprintf(f,"private=%d\nexternal=%u\nlog_diagnostic=%d\nlock_minutes=%d\n",g_private,g_external,g_log_diagnostic,g_lock_minutes);
     fclose(f);
 }
 
@@ -1186,6 +1195,7 @@ fail:
     secure_storage_lock();secure_storage_wipe(&g_auth,sizeof(g_auth));return 0;
 }
 static void vault_remember_toggle(void){
+    if(g_private){toast(privacy_text("Modo privado: sessão temporária","Modo privado: sesión temporal","Private mode: temporary session"));return;}
     if(g_remember){g_remember=0;vault_delete();return;}
     if(!g_logged){toast(privacy_text("Entre na conta antes de salvar a sessão","Inicie sesión antes de guardar","Sign in before saving the session"));return;}
     if(!vault_prompt(!vault_exists(AUTH_FILE)))return;
@@ -1512,24 +1522,23 @@ static int login_poll_run(void *arg, volatile int *abort_flag)
 }
 
 /* Explicit confirmation is handled inside the profile Session tab. */
-static void account_logout(void)
-{
-    LOGI("sesion cerrada por el usuario");
-    if(g_auth_checking){
-        task_cancel(&g_auth_task);
-        task_wait(&g_auth_task);
-        g_auth_checking=0;
-        memset(&g_auth_job,0,sizeof(g_auth_job));
+static void account_clear(int erase){
+    if(g_auth_checking){task_cancel(&g_auth_task);task_wait(&g_auth_task);g_auth_checking=0;}
+    for(int t=0;t<TAB_COUNT;t++){
+        tab_t *tb=&g_tabs[t];
+        if(tb->busy){task_cancel(&tb->task);task_wait(&tb->task);tb->busy=0;}
+        secure_storage_wipe(&tb->job,sizeof(tb->job));
+        tb->count=0;tb->state=LS_EMPTY;
     }
-    g_logged=0;
-    memset(&g_auth,0,sizeof(g_auth));
-    memset(account_oauth,0,sizeof(account_oauth));
-    account_n=0;
-    g_remember=0;vault_delete();settings_save();
-    secure_storage_wipe(&g_auth_job,sizeof(g_auth_job));
-    g_tabs[TAB_FOLLOWED].count=0;
-    tab_load(TAB_FOLLOWED);
-    toast(vt_msg("Has cerrado sesion"));
+    g_logged=0;g_remember=0;secure_storage_wipe(&g_auth,sizeof(g_auth));
+    secure_storage_wipe(&g_auth_job,sizeof(g_auth_job));secure_storage_wipe(account_oauth,sizeof(account_oauth));
+    secure_storage_wipe(account_channels,sizeof(account_channels));account_n=0;
+    if(erase)vault_delete();else secure_storage_lock();
+    g_search[0]=0;img_clear();settings_save();
+    tab_load(g_tab);if(g_tab!=TAB_FOLLOWED)tab_load(TAB_FOLLOWED);
+}
+static void account_logout(void){
+    account_clear(1);toast(vt_msg("Has cerrado sesion"));
 }
 static const char *session_text(int k)
 {
@@ -1607,7 +1616,8 @@ static void account_login(void)
                 g_auth = job.a;
                 g_logged = 1;
                 ensure_data_dir();
-                if(g_remember)auth_save(&g_auth, AUTH_FILE);
+                if(g_remember&&!g_private)auth_save(&g_auth, AUTH_FILE);
+                secure_storage_wipe(&job,sizeof(job));secure_storage_wipe(code,sizeof(code));
                 char hi[96], name[80];
                 ui_clean_text(g_auth.display, name, sizeof(name));
                 snprintf(hi, sizeof(hi), vt_msg("Hola, %s"), name);
@@ -1761,6 +1771,88 @@ static const char *setting_group(int i){
     static const char *en[]={"Streaming information","Interface and language","Security and privacy","Storage and about","Back"};
     return (vt_lang_current()==2?pt:vt_lang_current()==1?es:en)[i];
 }
+static int privacy_choice(const char *title,const char **labels,const char **values,int count){
+    int sel=0,armed=0;
+    for(;;){
+        ui_input_poll(&g_in);unsigned b=g_in.pressed;
+        if(!(g_in.held&(g_btn_ok|g_btn_back|SCE_CTRL_SELECT))&&!g_in.touch_down)armed=1;
+        if(armed&&(b&(g_btn_back|SCE_CTRL_SELECT)))return -1;
+        if(b&SCE_CTRL_UP)sel=(sel+count-1)%count;if(b&SCE_CTRL_DOWN)sel=(sel+1)%count;
+        if(armed&&(b&g_btn_ok))return sel;
+        int x=130,y=58,w=700,h=420,row=49;
+        for(int i=0;i<count;i++)if(armed&&ui_touch_hit(&g_in,x+20,y+70+i*row,w-40,row-4))return i;
+        frame_begin();draw_home();int ox,oy;draw_modal_box(w,h,&ox,&oy);
+        ui_text_fit(x+24,y+42,w-48,C_WHITE,1.2f,title);
+        for(int i=0;i<count;i++){
+            int yy=y+70+i*row;ui_round_rect(x+20,yy,w-40,row-4,5,i==sel?CLASSIC_PURPLE:C_PANEL);
+            ui_text_fit(x+34,yy+29,values?w-240:w-68,C_WHITE,1.0f,labels[i]);
+            if(values&&values[i])ui_text_fit(x+w-210,yy+29,170,C_GREY,.9f,values[i]);
+        }frame_end();
+    }
+}
+static int privacy_confirm(const char *title){
+    const char *labels[]={privacy_text("Cancelar","Cancelar","Cancel"),privacy_text("Confirmar","Confirmar","Confirm")};
+    return privacy_choice(title,labels,NULL,2)==1;
+}
+static void privacy_services(void){
+    const char *labels[]={"7TV","BetterTTV","FrankerFaceZ",vt_tr(VT_I_BACK)};
+    for(;;){
+        const char *values[]={vt_tr((g_external&1)?VT_I_ON:VT_I_OFF),vt_tr((g_external&2)?VT_I_ON:VT_I_OFF),vt_tr((g_external&4)?VT_I_ON:VT_I_OFF),NULL};
+        int n=privacy_choice(privacy_text("Serviços externos","Servicios externos","External services"),labels,values,4);
+        if(n<0||n==3)return;
+        g_external^=1u<<n;net_policy_set_services(g_external);img_clear();settings_save();
+    }
+}
+static void privacy_logs(void){
+    const char *labels[]={privacy_text("Modo diagnóstico","Modo diagnóstico","Diagnostic mode"),privacy_text("Ver fim do log","Ver final del registro","View log tail"),privacy_text("Exportar localmente","Exportar localmente","Export locally"),privacy_text("Apagar logs","Eliminar registros","Delete logs"),vt_tr(VT_I_BACK)};
+    for(;;){
+        const char *values[]={vt_tr(g_log_diagnostic?VT_I_ON:VT_I_OFF),NULL,NULL,NULL,NULL};
+        int n=privacy_choice("Logs",labels,values,5);
+        if(n<0||n==4)return;
+        if(n==0){g_log_diagnostic=!g_log_diagnostic;log_set_diagnostic(g_log_diagnostic);settings_save();}
+        if(n==1){char tail[200];if(log_tail(tail,sizeof(tail))<0||!tail[0])snprintf(tail,sizeof(tail),"%s",privacy_text("Sem registros","Sin registros","No log entries"));modal_message("Logs",tail);}
+        if(n==2){int rc=log_export(DATA_DIR "/diagnostics.txt");modal_message("Logs",rc==0?DATA_DIR "/diagnostics.txt":privacy_text("Falha ao exportar","Error de exportación","Export failed"));}
+        if(n==3&&privacy_confirm(privacy_text("Apagar todos os logs?","¿Eliminar los registros?","Delete logs?"))){log_clear();sceIoRemove(DATA_DIR "/diagnostics.txt");sceIoRemove(DATA_DIR "/diagnostics.txt.tmp");}
+    }
+}
+static int revoke_run(void *arg,volatile int *abort_flag){return auth_revoke_access((const auth_t*)arg,abort_flag);}
+static void privacy_delete_all(void);
+static void privacy_session(void){
+    for(;;){
+        const char *labels[]={privacy_text("Bloquear cofre agora","Bloquear bóveda","Lock vault now"),privacy_text("Desbloquear cofre","Desbloquear bóveda","Unlock vault"),privacy_text("Bloqueio na tela inicial","Bloqueo en inicio","Home idle lock"),privacy_text("Apagar sessão local","Eliminar sesión local","Delete local session"),privacy_text("Revogar token na Twitch","Revocar token en Twitch","Revoke Twitch token"),privacy_text("Apagar dados locais","Eliminar datos locales","Delete local data"),vt_tr(VT_I_BACK)};
+        char time[32];if(g_lock_minutes)snprintf(time,sizeof(time),"%d min",g_lock_minutes);else snprintf(time,sizeof(time),"%s",vt_tr(VT_I_OFF));
+        const char *values[]={NULL,NULL,time,NULL,NULL,NULL,NULL};
+        int n=privacy_choice(privacy_text("Sessão e cofre","Sesión y bóveda","Session and vault"),labels,values,7);
+        if(n<0||n==6)return;
+        if(n==0){account_clear(0);return;}
+        if(n==1&&!g_private&&!g_logged&&vault_restore()){
+            g_logged=1;g_auth_job.a=g_auth;
+            if(net_connected()&&task_start(&g_auth_task,auth_check_run,&g_auth_job)==0)g_auth_checking=1;
+            tab_load(TAB_FOLLOWED);return;
+        }
+        if(n==2){static const int mins[]={0,1,5,10,30};int i=0;while(i<4&&mins[i]!=g_lock_minutes)i++;g_lock_minutes=mins[(i+1)%5];settings_save();}
+        if(n==3&&privacy_confirm(privacy_text("Apagar a sessão?","¿Eliminar sesión?","Delete session?"))){account_logout();return;}
+        if(n==4&&g_logged&&privacy_confirm(privacy_text("Revogar token atual?","¿Revocar token actual?","Revoke current access token?"))){
+            auth_t copy=g_auth;task_t t={0};
+            int ok=run_with_spinner(&t,revoke_run,&copy,"Twitch OAuth")==0&&t.result==0;
+            secure_storage_wipe(&copy,sizeof(copy));
+            if(ok){account_logout();modal_message("Twitch",privacy_text("Token revogado. Para remover toda a autorização, desconecte o app nas conexões da Twitch.","Token revocado. Para retirar toda la autorización, desconecte la app en Twitch.","Access token revoked. To remove the entire grant, disconnect the app in Twitch connections."));return;}
+            modal_message("Twitch",privacy_text("Revogação não confirmada","Revocación no confirmada","Revocation not confirmed"));
+        }
+        if(n==5&&privacy_confirm(privacy_text("Apagar dados locais?","¿Eliminar datos locales?","Delete local data?"))){privacy_delete_all();return;}
+    }
+}
+static void privacy_toggle(void){
+    g_private=!g_private;log_set_private(g_private);
+    if(g_private){account_clear(0);toast(privacy_text("Modo privado: IP não oculto","Modo privado: IP visible","Private mode: IP not hidden"));}
+    else toast(privacy_text("Modo privado desativado","Modo privado desactivado","Private mode off"));
+}
+static void privacy_status(void){
+    int state=http_tls_state();
+    const char *connection=state==1?privacy_text("curl: TLS verificado","curl: TLS verificado","curl: TLS verified"):state==2?privacy_text("HTTPS nativo verificado","HTTPS nativo verificado","Native HTTPS: verified"):state<0?privacy_text("Última requisição falhou","Última solicitud falló","Last HTTP request failed"):privacy_text("Sem conexão HTTP verificada","Sin conexión HTTP verificada","No HTTP result yet");
+    char msg[256];snprintf(msg,sizeof(msg),"%s\n%s\n%s",connection,secure_storage_ready()&&g_remember?privacy_text("Cofre desbloqueado","Bóveda desbloqueada","Vault unlocked"):vault_exists(AUTH_FILE)?privacy_text("Cofre bloqueado","Bóveda bloqueada","Vault locked"):privacy_text("Sessão não persistida","Sesión no persistida","Session not persisted"),g_private?privacy_text("Modo privado ativo","Modo privado activo","Private mode on"):privacy_text("Modo privado desligado","Modo privado desactivado","Private mode off"));
+    modal_message(privacy_text("Estado de segurança","Estado de seguridad","Security status"),msg);
+}
 static const char *setting_label(int id){
     switch(id){
     case 1:return vt_tr(VT_I_LANGUAGE);case 2:return vt_tr(VT_I_TOUCH);case 3:return vt_tr(VT_I_CHAT);
@@ -1769,7 +1861,11 @@ static const char *setting_label(int id){
     case 9:return privacy_text("Salvar sessão no cofre","Guardar sesión en bóveda","Remember session in vault");case 10:return region_title();
     case 11:return vt_lang_current()==2?"Modo de interface":"Layout";
     case 12:return privacy_text("Política de privacidade","Política de privacidad","Privacy policy");
-    case 13:return privacy_text("Apagar sessão local","Eliminar sesión local","Delete local session");
+    case 13:return privacy_text("Estado de segurança","Estado de seguridad","Security status");
+    case 14:return privacy_text("Modo privado","Modo privado","Private mode");
+    case 15:return privacy_text("Serviços externos","Servicios externos","External services");
+    case 16:return privacy_text("Logs e diagnóstico","Registros y diagnóstico","Logs and diagnostics");
+    case 17:return privacy_text("Sessão e cofre","Sesión y bóveda","Session and vault");
     default:return vt_tr(VT_I_BACK);}
 }
 static void setting_action(int id){
@@ -1781,13 +1877,17 @@ static void setting_action(int id){
     case 9:vault_remember_toggle();break;
     case 10:region_screen();break;
     case 12:modal_message("Privacy",privacy_text("A Twitch e os provedores de emotes podem ver seu IP. O cofre protege a sessão em repouso, não um console comprometido. Sem cofre, a sessão não é salva.","Twitch y los proveedores de emotes pueden ver su IP. La bóveda protege la sesión almacenada, no una consola comprometida. Sin bóveda no se guarda la sesión.","Twitch and emote providers can see your IP. The vault protects stored credentials, not a compromised console. Without the vault the session is not saved."));break;
-    case 13:account_logout();break;
+    case 13:privacy_status();break;
+    case 14:privacy_toggle();break;
+    case 15:privacy_services();break;
+    case 16:privacy_logs();break;
+    case 17:privacy_session();break;
     case 11:g_tv_layout=!g_tv_layout;g_tv_home=1;g_tv_nav=0;g_tv_nav_focus=0;g_side_focus=-1;g_game_filter[0]=g_game_id[0]=g_game_slug[0]=0;g_tabs[g_tab].scroll=0;break;
     }settings_save();
 }
 static void extras_menu(void){
-    static const int ids[4][6]={{3,6,7,8,10,0},{1,2,11,0,0,0},{9,12,13,0,0,0},{4,5,0,0,0,0}};
-    static const int counts[]={6,4,4,3};
+    static const int ids[4][7]={{3,6,7,8,10,0,0},{1,2,11,0,0,0,0},{13,9,14,15,16,17,12},{4,5,0,0,0,0,0}};
+    static const int counts[]={6,4,7,3};
     int group=-1,sel=0,armed=0;
     for(;;){
         int n=group<0?5:counts[group],x=130,y=58,w=700,h=420,row=49;
@@ -1808,6 +1908,7 @@ static void extras_menu(void){
             const char *value=NULL;
             if(id==1)value=vt_lang_name(vt_lang_current());if(id==6)value=vt_opt((vt_option_id)(VT_O_ECONOMY+g_profile));if(id==10)value=region_label(g_region);
             if(id==11)value=g_tv_layout?"TV":"Handheld";
+            if(id==14)value=vt_tr(g_private?VT_I_ON:VT_I_OFF);
             if(id==2||id==3||id==7||id==8||id==9){int on=id==2?ui_touch_enabled():id==3?g_chat_on:id==7?g_auto_quality:id==8?g_diag:g_remember;value=vt_tr(on?VT_I_ON:VT_I_OFF);}
             if(value)ui_text_fit(x+w-210,yy+29,170,C_GREY,.9f,value);
         }
@@ -1833,6 +1934,10 @@ static void log_header(void)
 static void init_system(void)
 {
     ensure_data_dir();
+    if(!vault_exists(DATA_DIR "/log-format-v2")){
+        sceIoRemove(LOG_FILE);sceIoRemove(LOG_PREV_FILE);
+        FILE *marker=fopen(DATA_DIR "/log-format-v2","w");if(marker)fclose(marker);
+    }
     log_open(LOG_FILE, LOG_PREV_FILE);
     log_header();
 
@@ -1939,6 +2044,7 @@ static int media_save(void){
     if(sceIoRename(MEDIA_FILE ".tmp",MEDIA_FILE)<0){if(backed)sceIoRename(MEDIA_FILE ".bak",MEDIA_FILE);return -1;}sceIoRemove(MEDIA_FILE ".bak");return 0;
 }
 static int media_remember(const twitch_media_t *v,int pos,int toggle){
+    if(g_private)return toggle?-1:0;
     media_load();int i=media_find(v->id);
     if(i<0){if(media_saved_n>=MEDIA_LIMIT){for(int k=0;k<media_saved_n;k++)if(!media_saved[k].saved){i=k;break;}if(i<0)return -1;}else i=media_saved_n++;
         memset(&media_saved[i],0,sizeof(media_saved[i]));}
@@ -2081,7 +2187,7 @@ static int recorded_play(twitch_media_t *v,int can_previous,int can_next){
     for(int i=0;i<j.n;i++)if(!j.v[i].audio_only&&j.v[i].height>0&&j.v[i].height<=720&& !strncmp(j.v[i].url,"https://",8))variants[n++]=&j.v[i];
     if(!n){modal_message("VOD","No compatible H.264 quality <= 720p");return 0;}
     int sel=vt_profile_pick(variants,n,g_profile);if(sel<0||sel>=n)sel=0;
-    media_load();int index=media_find(v->id),pos=index>=0?media_saved[index].pos:0;
+    media_load();int index=media_find(v->id),pos=!g_private&&index>=0?media_saved[index].pos:0;
     if(pos<0||(v->seconds>0&&pos>=v->seconds-2))pos=0;
     player_frozen_frame_t frozen={0};
     for(;;){
@@ -2615,7 +2721,20 @@ static category_job_t category_job;
 static char category_favs[60][32];static int category_fav_n;
 static int category_is_fav(const char *id){for(int i=0;id&&*id&&i<category_fav_n;i++)if(!strcmp(id,category_favs[i]))return 1;return 0;}
 static void category_favs_load(void){category_fav_n=0;FILE *fp=fopen(CATEGORY_FAV_FILE,"r");if(!fp)return;char line[64];while(category_fav_n<60&&fgets(line,sizeof(line),fp)){line[strcspn(line,"\r\n")]=0;if(*line&&strlen(line)<32&&strlen(line)==strspn(line,"0123456789")&&!category_is_fav(line))snprintf(category_favs[category_fav_n++],32,"%s",line);}fclose(fp);}
-static int category_fav_toggle(const char *id){if(!id||!*id)return -1;int at=-1;for(int i=0;i<category_fav_n;i++)if(!strcmp(id,category_favs[i]))at=i;if(at>=0){memmove(category_favs+at,category_favs+at+1,(size_t)(category_fav_n-at-1)*sizeof(category_favs[0]));category_fav_n--;}else if(category_fav_n<60)snprintf(category_favs[category_fav_n++],32,"%s",id);else return -1;FILE *fp=fopen(CATEGORY_FAV_FILE ".tmp","w");if(!fp){category_favs_load();return -1;}int rc=0;for(int i=0;i<category_fav_n;i++)if(fprintf(fp,"%s\n",category_favs[i])<0)rc=-1;if(fclose(fp)!=0)rc=-1;if(!rc&&sceIoRename(CATEGORY_FAV_FILE ".tmp",CATEGORY_FAV_FILE)<0)rc=-1;if(rc<0){sceIoRemove(CATEGORY_FAV_FILE ".tmp");category_favs_load();}return rc;}
+static int category_fav_toggle(const char *id){if(g_private||!id||!*id)return -1;int at=-1;for(int i=0;i<category_fav_n;i++)if(!strcmp(id,category_favs[i]))at=i;if(at>=0){memmove(category_favs+at,category_favs+at+1,(size_t)(category_fav_n-at-1)*sizeof(category_favs[0]));category_fav_n--;}else if(category_fav_n<60)snprintf(category_favs[category_fav_n++],32,"%s",id);else return -1;FILE *fp=fopen(CATEGORY_FAV_FILE ".tmp","w");if(!fp){category_favs_load();return -1;}int rc=0;for(int i=0;i<category_fav_n;i++)if(fprintf(fp,"%s\n",category_favs[i])<0)rc=-1;if(fclose(fp)!=0)rc=-1;if(!rc&&sceIoRename(CATEGORY_FAV_FILE ".tmp",CATEGORY_FAV_FILE)<0)rc=-1;if(rc<0){sceIoRemove(CATEGORY_FAV_FILE ".tmp");category_favs_load();}return rc;}
+static void privacy_delete_all(void){
+    account_clear(1);
+    for(int t=0;t<TAB_COUNT;t++){if(g_tabs[t].busy){task_cancel(&g_tabs[t].task);task_wait(&g_tabs[t].task);g_tabs[t].busy=0;}g_tabs[t].count=0;}
+    const char *paths[]={SAVED_FILE,SAVED_FILE ".tmp",SAVED_FILE ".bak",MEDIA_FILE,MEDIA_FILE ".tmp",MEDIA_FILE ".bak",CATEGORY_FAV_FILE,CATEGORY_FAV_FILE ".tmp",SETTINGS_FILE,DATA_DIR "/diagnostics.txt",DATA_DIR "/diagnostics.txt.tmp"};
+    for(unsigned i=0;i<sizeof(paths)/sizeof(paths[0]);i++)sceIoRemove(paths[i]);
+    saved_n=local_live_n=media_saved_n=category_fav_n=0;media_loaded=1;
+    secure_storage_wipe(saved_channels,sizeof(saved_channels));secure_storage_wipe(saved_work,sizeof(saved_work));secure_storage_wipe(local_live,sizeof(local_live));secure_storage_wipe(media_saved,sizeof(media_saved));secure_storage_wipe(category_favs,sizeof(category_favs));
+    log_clear();img_clear();
+    g_private=1;g_external=0;g_log_diagnostic=0;g_lock_minutes=0;
+    net_policy_set_services(0);log_set_diagnostic(0);log_set_private(1);
+    tab_load(TAB_EXPLORE);
+    toast(privacy_text("Dados locais apagados; modo privado ativo","Datos locales eliminados; modo privado activo","Local data deleted; private mode on"));
+}
 static int categories_run(void *arg,volatile int *abort_flag){
     category_job_t *j=arg;j->n=twitch_fetch_categories(j->oauth,j->items,60,abort_flag);return j->n;
 }
@@ -2790,10 +2909,11 @@ int main(void)
 {
     init_system();
     settings_load();saved_load();
+    net_policy_set_services(g_external);log_set_diagnostic(g_log_diagnostic);log_set_private(g_private);if(g_private)g_remember=0;
     for (int t = 0; t < TAB_COUNT; t++)
         g_tabs[t].sel = t == TAB_SEARCH ? -1 : 0;
 
-    if (vault_restore()) {
+    if (!g_private&&vault_restore()) {
         LOGI("sesion guardada de @%s, comprobando", g_auth.login);
         g_logged = 1;
         g_tab = TAB_FOLLOWED;
@@ -2809,9 +2929,12 @@ int main(void)
     if (g_search[0])
         tab_load(TAB_SEARCH);
 
-    unsigned long long last_tick = 0;
+    unsigned long long last_tick = 0,last_activity=sceKernelGetProcessTimeWide();
     for (;;) {
         ui_input_poll(&g_in);
+        unsigned long long now_activity=sceKernelGetProcessTimeWide();
+        if(g_in.held||g_in.touch_down||play_state!=PLAY_IDLE)last_activity=now_activity;
+        if(g_lock_minutes&&g_remember&&secure_storage_ready()&&play_state==PLAY_IDLE&&now_activity-last_activity>(unsigned long long)g_lock_minutes*60000000ULL){account_clear(0);last_activity=now_activity;}
         if(play_state!=PLAY_IDLE){
             sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
             play_tick();

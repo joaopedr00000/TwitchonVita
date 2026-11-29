@@ -1,5 +1,11 @@
 #ifndef VT_LOG_H
 #define VT_LOG_H
+#include <stddef.h>
+void log_set_diagnostic(int on);
+void log_set_private(int on);
+int log_clear(void);
+int log_tail(char *out,size_t cap);
+int log_export(const char *path);
 
 /* Diagnostic log: ux0:data/VitaTwitch/log.txt (the previous run is kept as
  * log_prev.txt). Each line is flushed at once so it survives a crash.
