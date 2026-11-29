@@ -14,3 +14,5 @@
 - Bound JSON DOM size, reject malformed strings and trailing content, clear freed strings, guard TS PES/AU memory growth, validate MP4 sample offsets and allocation failures, reject unsafe live playlist sequences/durations. Add parser fuzzing, log privacy and host negative TLS tests.
 
 - Wipe device-login state on cancellation, timeout and errors; validate refreshed credentials before committing them to the active account. Clear chat credentials and outgoing buffers after use, block log export in private mode, offer explicit deletion of unmigrated legacy plaintext, and extend idle lock to active player loops. Add a tracked-text credential scan and Clang static analyzer report for portable C modules. Suspension, nested menus, hardware checks and full dependency/CVE review remain pending.
+
+- Make the private vault explicitly optional: no startup password or legacy migration prompt, no automatic restoration, explicit enable/disable and unlock in settings. Normal Twitch login remains temporary without plaintext persistence.

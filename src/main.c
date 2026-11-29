@@ -478,7 +478,7 @@ static void auth_update(void)
     } else if (r == -1) {
         g_logged = 0;
         secure_storage_wipe(&g_auth,sizeof(g_auth));
-        sceIoRemove(AUTH_FILE);sceIoRemove(AUTH_FILE ".tmp");secure_storage_lock();g_remember=0;
+        if(g_remember){sceIoRemove(AUTH_FILE);sceIoRemove(AUTH_FILE ".tmp");}secure_storage_lock();g_remember=0;
         toast(g_auth_job.err);
     }
     secure_storage_wipe(&g_auth_job,sizeof(g_auth_job));
@@ -1206,7 +1206,13 @@ fail:
 static int security_player_run(player_params_t *pp,char *err,int errlen);
 static void vault_remember_toggle(void){
     if(g_private){toast(privacy_text("Modo privado: sessão temporária","Modo privado: sesión temporal","Private mode: temporary session"));return;}
-    if(g_remember){g_remember=0;vault_delete();return;}
+    if(g_remember||vault_exists(AUTH_FILE)){
+        if(!privacy_confirm(privacy_text("Desativar cofre e apagar a sessão salva?","¿Desactivar bóveda y borrar la sesión guardada?","Disable vault and delete saved session?")))return;
+        g_remember=0;vault_delete();
+        if(vault_exists(AUTH_FILE))toast(privacy_text("Não foi possível apagar o cofre","No se pudo borrar la bóveda","Could not delete vault"));
+        else toast(privacy_text("Cofre desativado. Sessão atual continua temporária.","Bóveda desactivada. La sesión actual sigue siendo temporal.","Vault disabled. Current session remains temporary."));
+        return;
+    }
     if(!g_logged){toast(privacy_text("Entre na conta antes de salvar a sessão","Inicie sesión antes de guardar","Sign in before saving the session"));return;}
     if(!vault_prompt(!vault_exists(AUTH_FILE)))return;
     if(auth_save(&g_auth,AUTH_FILE)<0){
@@ -1840,12 +1846,14 @@ static int revoke_run(void *arg,volatile int *abort_flag){return auth_revoke_acc
 static void privacy_delete_all(void);
 static void privacy_session(void){
     for(;;){
-        const char *labels[]={privacy_text("Bloquear cofre agora","Bloquear bóveda","Lock vault now"),privacy_text("Desbloquear cofre","Desbloquear bóveda","Unlock vault"),privacy_text("Bloqueio por inatividade","Bloqueo por inactividad","Idle lock"),privacy_text("Apagar sessão local","Eliminar sesión local","Delete local session"),privacy_text("Revogar token na Twitch","Revocar token en Twitch","Revoke Twitch token"),privacy_text("Apagar dados locais","Eliminar datos locales","Delete local data"),vt_tr(VT_I_BACK)};
+        const char *labels[]={privacy_text("Bloquear cofre agora","Bloquear bóveda","Lock vault now"),privacy_text("Desbloquear / migrar sessão","Desbloquear / migrar sesión","Unlock / migrate session"),privacy_text("Bloqueio por inatividade","Bloqueo por inactividad","Idle lock"),privacy_text("Apagar sessão local","Eliminar sesión local","Delete local session"),privacy_text("Revogar token na Twitch","Revocar token en Twitch","Revoke Twitch token"),privacy_text("Apagar dados locais","Eliminar datos locales","Delete local data"),vt_tr(VT_I_BACK)};
         char time[32];if(g_lock_minutes)snprintf(time,sizeof(time),"%d min",g_lock_minutes);else snprintf(time,sizeof(time),"%s",vt_tr(VT_I_OFF));
         const char *values[]={NULL,NULL,time,NULL,NULL,NULL,NULL};
         int n=privacy_choice(privacy_text("Sessão e cofre","Sesión y bóveda","Session and vault"),labels,values,7);
         if(n<0||n==6)return;
-        if(n==0){account_clear(0);return;}
+        if(n==0){if(secure_storage_ready()){account_clear(0);return;}toast(privacy_text("Cofre já bloqueado ou desativado","Bóveda ya bloqueada o desactivada","Vault already locked or disabled"));}
+        if(n==1&&g_private){toast(privacy_text("Desative o modo privado para desbloquear","Desactive el modo privado para desbloquear","Disable private mode to unlock"));}
+        if(n==1&&g_logged){toast(privacy_text("Encerre a sessão atual antes de restaurar outra","Cierre la sesión actual antes de restaurar otra","End the current session before restoring another"));}
         if(n==1&&!g_private&&!g_logged&&vault_restore()){
             g_logged=1;g_auth_job.a=g_auth;
             if(net_connected()&&task_start(&g_auth_task,auth_check_run,&g_auth_job)==0)g_auth_checking=1;
@@ -1879,7 +1887,7 @@ static const char *setting_label(int id){
     case 1:return vt_tr(VT_I_LANGUAGE);case 2:return vt_tr(VT_I_TOUCH);case 3:return vt_tr(VT_I_CHAT);
     case 4:return vt_tr(VT_I_CLEAR_CACHE);case 5:return vt_tr(VT_I_ABOUT);
     case 6:return vt_opt(VT_O_PROFILE);case 7:return vt_opt(VT_O_AUTO);case 8:return vt_opt(VT_O_DIAG);
-    case 9:return privacy_text("Salvar sessão no cofre","Guardar sesión en bóveda","Remember session in vault");case 10:return region_title();
+    case 9:return privacy_text("Cofre privado (opcional)","Bóveda privada (opcional)","Private vault (optional)");case 10:return region_title();
     case 11:return vt_lang_current()==2?"Modo de interface":"Layout";
     case 12:return privacy_text("Política de privacidade","Política de privacidad","Privacy policy");
     case 13:return privacy_text("Estado de segurança","Estado de seguridad","Security status");
@@ -1930,7 +1938,7 @@ static void extras_menu(void){
             if(id==1)value=vt_lang_name(vt_lang_current());if(id==6)value=vt_opt((vt_option_id)(VT_O_ECONOMY+g_profile));if(id==10)value=region_label(g_region);
             if(id==11)value=g_tv_layout?"TV":"Handheld";
             if(id==14)value=vt_tr(g_private?VT_I_ON:VT_I_OFF);
-            if(id==2||id==3||id==7||id==8||id==9){int on=id==2?ui_touch_enabled():id==3?g_chat_on:id==7?g_auto_quality:id==8?g_diag:g_remember;value=vt_tr(on?VT_I_ON:VT_I_OFF);}
+            if(id==2||id==3||id==7||id==8||id==9){int on=id==2?ui_touch_enabled():id==3?g_chat_on:id==7?g_auto_quality:id==8?g_diag:vault_exists(AUTH_FILE);value=vt_tr(on?VT_I_ON:VT_I_OFF);}
             if(value)ui_text_fit(x+w-210,yy+29,170,C_GREY,.9f,value);
         }
         frame_end();
@@ -2934,15 +2942,9 @@ int main(void)
     for (int t = 0; t < TAB_COUNT; t++)
         g_tabs[t].sel = t == TAB_SEARCH ? -1 : 0;
 
-    if(g_private)legacy_discard_offer();
-    if (!g_private&&vault_restore()) {
-        LOGI("sesion guardada de @%s, comprobando", g_auth.login);
-        g_logged = 1;
-        g_tab = TAB_FOLLOWED;
-        g_auth_job.a = g_auth;
-        if (net_connected() && task_start(&g_auth_task, auth_check_run, &g_auth_job) == 0)
-            g_auth_checking = 1;
-    }
+    /* Vault access is explicitly opt-in through Settings. An existing vault
+       remains locked and untouched; startup never requests a password. */
+    g_remember=0;
     if(g_tv_layout){g_tv_home=1;g_tv_nav=0;g_tab=TAB_EXPLORE;}
     tab_load(g_tab);
     if(g_tab!=TAB_FOLLOWED)tab_load(TAB_FOLLOWED);
