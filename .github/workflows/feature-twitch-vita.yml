@@ -20,6 +20,13 @@ jobs:
           python3 tests/security_source_test.py
           gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc tests/buf_security_test.c -o /tmp/vt-buf-security
           /tmp/vt-buf-security
+      - name: Encrypted credential vault tests
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libssl-dev
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc tests/secure_storage_test.c src/secure_storage.c -o /tmp/vt-vault-test $(pkg-config --cflags --libs openssl)
+          /tmp/vt-vault-test
       - name: 19 locale catalogs + multilingual keyboard conversion
         run: |
           set -euo pipefail

@@ -1,5 +1,6 @@
 #include "i18n.h"
 #include "auth.h"
+#include "secure_storage.h"
 #include "json.h"
 #include "twitch.h"
 #include <stdio.h>
@@ -84,8 +85,8 @@ int auth_parse_validate(const char *json, auth_t *a)
     return ret;
 }
 
-/* Simple key=value file. */
-int auth_load(auth_t *a, const char *path)
+/* Read-only legacy migration; never write plaintext credentials. */
+int auth_load_legacy(auth_t *a, const char *path)
 {
     char line[320];
     FILE *f = fopen(path, "r");
@@ -108,21 +109,14 @@ int auth_load(auth_t *a, const char *path)
         else if (!strcmp(line, "display")) copy_str(a->display, sizeof(a->display), v);
         else if (!strcmp(line, "avatar")) copy_str(a->avatar, sizeof(a->avatar), v);
     }
-    fclose(f);
-    return a->access[0] ? 0 : -1;
+    int rc=ferror(f)?-1:(a->access[0]?0:-1);
+    fclose(f);secure_storage_wipe(line,sizeof(line));
+    if(rc<0)secure_storage_wipe(a,sizeof(*a));
+    return rc;
 }
 
-int auth_save(const auth_t *a, const char *path)
-{
-    char tmp[512];
-    if(snprintf(tmp,sizeof(tmp),"%s.tmp",path)>=(int)sizeof(tmp))return -1;
-    FILE *f=fopen(tmp,"w");if(!f)return -1;
-    int ok=fprintf(f,"access=%s\nrefresh=%s\nuser_id=%s\nlogin=%s\ndisplay=%s\navatar=%s\n",a->access,a->refresh,a->user_id,a->login,a->display,a->avatar)>=0;
-    if(fflush(f)!=0)ok=0;
-    if(fclose(f)!=0)ok=0;
-    if(!ok||rename(tmp,path)!=0){remove(tmp);return -1;}
-    return 0;
-}
+int auth_load(auth_t *a,const char *path){return secure_storage_load(path,a);}
+int auth_save(const auth_t *a,const char *path){return secure_storage_save(path,a);}
 
 #ifndef VT_NO_NET
 static int post_form(const char *url, const char *form, buf_t *resp, long *status,
@@ -141,10 +135,12 @@ int auth_device_start(auth_device_t *d, char *err, size_t errlen, volatile int *
              TWITCH_CLIENT_ID);
     if (post_form("https://id.twitch.tv/oauth2/device", form, &resp, &status, abort_flag) < 0) {
         snprintf(err, errlen, vt_msg("Error de red al contactar id.twitch.tv"));
-        buf_free(&resp);
+        if(resp.data)secure_storage_wipe(resp.data,resp.cap);
+    buf_free(&resp);
         return -1;
     }
     ret = auth_parse_device((const char *)resp.data, d, err, errlen);
+    if(resp.data)secure_storage_wipe(resp.data,resp.cap);
     buf_free(&resp);
     return ret;
 }
@@ -161,10 +157,13 @@ int auth_device_poll(const auth_device_t *d, auth_t *a, char *err, size_t errlen
              "&device_code=%s&grant_type=urn%%3Aietf%%3Aparams%%3Aoauth%%3Agrant-type%%3Adevice_code",
              TWITCH_CLIENT_ID, d->device_code);
     if (post_form("https://id.twitch.tv/oauth2/token", form, &resp, &status, abort_flag) < 0) {
-        buf_free(&resp);
+        if(resp.data)secure_storage_wipe(resp.data,resp.cap);
+    buf_free(&resp);
         return AUTH_PENDING; /* transient network error: keep polling */
     }
     ret = auth_parse_token((const char *)resp.data, a, err, errlen);
+    secure_storage_wipe(form,sizeof(form));
+    if(resp.data)secure_storage_wipe(resp.data,resp.cap);
     buf_free(&resp);
     return ret;
 }
@@ -183,6 +182,7 @@ static int validate(auth_t *a, volatile int *abort_flag)
             json_free(r);
         }
     }
+    if(resp.data)secure_storage_wipe(resp.data,resp.cap);
     buf_free(&resp);return ret;
 }
 
@@ -201,12 +201,15 @@ static int refresh(auth_t *a, char *err, size_t errlen, volatile int *abort_flag
     rt = curl_easy_escape(c, a->refresh, 0);
     snprintf(form, sizeof(form), "client_id=%s&grant_type=refresh_token&refresh_token=%s",
              TWITCH_CLIENT_ID, rt ? rt : "");
+    if(rt)secure_storage_wipe(rt,strlen(rt));
     curl_free(rt);
     http_free(c);
     if (post_form("https://id.twitch.tv/oauth2/token", form, &resp, &status, abort_flag) < 0)
         ret = -2;
-    else if (auth_parse_token((const char *)resp.data, a, err, errlen) == AUTH_OK)
+    else if (status==200&&auth_parse_token((const char *)resp.data, a, err, errlen) == AUTH_OK)
         ret = 0;
+    secure_storage_wipe(form,sizeof(form));
+    if(resp.data)secure_storage_wipe(resp.data,resp.cap);
     buf_free(&resp);
     return ret;
 }
@@ -224,6 +227,7 @@ static void fetch_profile(auth_t *a, volatile int *abort_flag)
         if (av) copy_str(a->avatar, sizeof(a->avatar), av);
         json_free(r);
     }
+    if(resp.data)secure_storage_wipe(resp.data,resp.cap);
     buf_free(&resp);
 }
 

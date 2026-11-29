@@ -37,12 +37,14 @@
 #include "i18n.h"
 #include "ime_utf8.h"
 #include "ime_guard.h"
+#include "secure_storage.h"
 #include "playback_policy.h"
 
 int _newlib_heap_size_user = 96 * 1024 * 1024;
 
 #define DATA_DIR      "ux0:data/VitaTwitch"
-#define AUTH_FILE     DATA_DIR "/auth.txt"
+#define AUTH_FILE     DATA_DIR "/auth.vault"
+#define LEGACY_AUTH_FILE DATA_DIR "/auth.txt"
 #define SETTINGS_FILE DATA_DIR "/settings.txt"
 #define LOG_FILE      DATA_DIR "/log.txt"
 #define LOG_PREV_FILE DATA_DIR "/log_prev.txt"
@@ -97,7 +99,7 @@ static const char *region_title(void){
     static const char *const labels[]={"Live languages","Idioma de directos","Idioma das lives","Langue des lives","Lingua delle live","Stream-Sprache","Язык трансляций","Bahasa siaran","Wika ng live","Pinulongan sa live","Streamtaal","Język transmisji","Yayın dili","Мова трансляцій","Streams språk","配信言語","방송 언어","直播语言","直播語言"};
     int i=vt_lang_current();return i>=0&&i<19?labels[i]:labels[0];
 }
-static int g_profile=VT_PROFILE_BALANCED, g_auto_quality=0, g_diag=0, g_volume=100, g_remember=1;
+static int g_profile=VT_PROFILE_BALANCED, g_auto_quality=0, g_diag=0, g_volume=100, g_remember=0;
 static unsigned long long g_auth_last_check;
 static int g_touch_manual_scroll = 0;
 static int g_tv_layout=0,g_follow_offline=0;
@@ -465,9 +467,10 @@ static void auth_update(void)
     } else if (r == -1) {
         g_logged = 0;
         memset(&g_auth, 0, sizeof(g_auth));
-        sceIoRemove(AUTH_FILE);
+        sceIoRemove(AUTH_FILE);sceIoRemove(AUTH_FILE ".tmp");secure_storage_lock();g_remember=0;
         toast(g_auth_job.err);
     }
+    secure_storage_wipe(&g_auth_job,sizeof(g_auth_job));
     tab_load(TAB_FOLLOWED);
 }
 
@@ -1079,7 +1082,7 @@ static int run_with_spinner(task_t *t, task_fn fn, void *arg, const char *msg)
 static void ime_home_pump(void *ctx){
     (void)ctx;frame_begin();draw_home();frame_end();
 }
-static int ime_input(const char *title, const char *initial, char *out, size_t cap, int max_len)
+static int ime_input_mode(const char *title, const char *initial, char *out, size_t cap, int max_len,int secret)
 {
     static SceWChar16 title16[64], init16[128], buf16[128];
     vt_utf8_to_utf16((uint16_t*)title16,64,title);
@@ -1099,7 +1102,7 @@ static int ime_input(const char *title, const char *initial, char *out, size_t c
     param.type = SCE_IME_TYPE_DEFAULT;
     param.option = SCE_IME_OPTION_NO_AUTO_CAPITALIZATION | SCE_IME_OPTION_NO_ASSISTANCE;
     param.dialogMode = SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL;
-    param.textBoxMode = SCE_IME_DIALOG_TEXTBOX_MODE_WITH_CLEAR;
+    param.textBoxMode = secret?SCE_IME_DIALOG_TEXTBOX_MODE_PASSWORD:SCE_IME_DIALOG_TEXTBOX_MODE_WITH_CLEAR;
     param.title = title16;
     param.maxTextLength = (SceUInt32)max_len;
     param.initialText = init16;
@@ -1114,7 +1117,7 @@ static int ime_input(const char *title, const char *initial, char *out, size_t c
         frame_end();
         SceCommonDialogStatus status=sceImeDialogGetStatus();
         if(status==SCE_COMMON_DIALOG_STATUS_FINISHED)break;
-        if(status==SCE_COMMON_DIALOG_STATUS_NONE){vt_ime_close(ime_home_pump,NULL);return 0;}
+        if(status==SCE_COMMON_DIALOG_STATUS_NONE){vt_ime_close(ime_home_pump,NULL);secure_storage_wipe(buf16,sizeof(buf16));return 0;}
     }
 
     SceImeDialogResult res;
@@ -1123,9 +1126,10 @@ static int ime_input(const char *title, const char *initial, char *out, size_t c
     vt_ime_close(ime_home_pump,NULL);
     ui_input_poll(&g_in); /* swallow the button that closed the dialog */
 
-    if (result_rc<0 || res.button != SCE_IME_DIALOG_BUTTON_ENTER)
-        return 0;
+    if (result_rc<0 || res.button != SCE_IME_DIALOG_BUTTON_ENTER){secure_storage_wipe(buf16,sizeof(buf16));return 0;}
     size_t n = vt_utf16_to_utf8(out,cap,(const uint16_t*)buf16,128);
+    secure_storage_wipe(buf16,sizeof(buf16));
+    if(secret)return 1;
     /* trim */
     while (n && out[n - 1] == ' ')
         out[--n] = 0;
@@ -1134,6 +1138,61 @@ static int ime_input(const char *title, const char *initial, char *out, size_t c
         s++;
     memmove(out, out + s, n - s + 1);
     return 1;
+}
+
+static int ime_input(const char *title,const char *initial,char *out,size_t cap,int max_len){
+    return ime_input_mode(title,initial,out,cap,max_len,0);
+}
+static int vault_exists(const char *path){FILE *f=fopen(path,"rb");if(!f)return 0;fclose(f);return 1;}
+static void vault_delete(void){
+    sceIoRemove(AUTH_FILE);sceIoRemove(AUTH_FILE ".tmp");
+    sceIoRemove(LEGACY_AUTH_FILE);sceIoRemove(LEGACY_AUTH_FILE ".tmp");secure_storage_lock();
+}
+static const char *privacy_text(const char *pt,const char *es,const char *en){
+    return vt_lang_current()==2?pt:vt_lang_current()==1?es:en;
+}
+static int vault_prompt(int create){
+    char pass[193]={0},again[193]={0};int ok=0;static unsigned failures;
+    if(!ime_input_mode(create?privacy_text("Crie a senha do cofre","Cree la contraseña","Create vault passphrase"):privacy_text("Desbloquear cofre","Desbloquear bóveda","Unlock vault"),"",pass,sizeof(pass),48,1))goto done;
+    if(strlen(pass)<12){toast(privacy_text("Use pelo menos 12 bytes de senha","Use al menos 12 bytes","Use at least 12 password bytes"));goto done;}
+    if(create&&(!ime_input_mode(privacy_text("Confirme a senha","Confirme la contraseña","Confirm passphrase"),"",again,sizeof(again),48,1)||strcmp(pass,again)))goto done;
+    if(secure_storage_unlock(AUTH_FILE,pass,create)<0){
+        if(failures<3)failures++;
+        sceKernelDelayThread((1u<<failures)*1000000u);
+        toast(privacy_text("Cofre bloqueado: senha ou arquivo inválido","Bóveda bloqueada: contraseña o archivo inválido","Vault locked: wrong password or invalid file"));
+        goto done;
+    }
+    failures=0;ok=1;
+done:
+    secure_storage_wipe(pass,sizeof(pass));secure_storage_wipe(again,sizeof(again));return ok;
+}
+static int vault_restore(void){
+    int existing=vault_exists(AUTH_FILE),legacy=vault_exists(LEGACY_AUTH_FILE);
+    g_remember=0;
+    if(!existing&&!legacy)return 0;
+    if(!vault_prompt(!existing)){
+        if(legacy)modal_message("Privacy",privacy_text("Sessão antiga ainda em texto puro. Ative o cofre ou apague os dados antigos nas configurações.","La sesión antigua sigue sin cifrar. Active la bóveda o elimine los datos antiguos.","Legacy session remains unencrypted. Enable the vault or remove the old data in settings."));
+        return 0;
+    }
+    if(existing){
+        if(auth_load(&g_auth,AUTH_FILE)<0)goto fail;
+    }else{
+        if(auth_load_legacy(&g_auth,LEGACY_AUTH_FILE)<0||auth_save(&g_auth,AUTH_FILE)<0)goto fail;
+    }
+    /* Only delete old plaintext after authenticated readback and migration. */
+    if(legacy){sceIoRemove(LEGACY_AUTH_FILE);sceIoRemove(LEGACY_AUTH_FILE ".tmp");}
+    g_remember=1;return 1;
+fail:
+    secure_storage_lock();secure_storage_wipe(&g_auth,sizeof(g_auth));return 0;
+}
+static void vault_remember_toggle(void){
+    if(g_remember){g_remember=0;vault_delete();return;}
+    if(!g_logged){toast(privacy_text("Entre na conta antes de salvar a sessão","Inicie sesión antes de guardar","Sign in before saving the session"));return;}
+    if(!vault_prompt(!vault_exists(AUTH_FILE)))return;
+    if(auth_save(&g_auth,AUTH_FILE)<0){
+        secure_storage_lock();toast(privacy_text("Falha ao salvar o cofre","Error al guardar la bóveda","Vault save failed"));return;
+    }
+    sceIoRemove(LEGACY_AUTH_FILE);sceIoRemove(LEGACY_AUTH_FILE ".tmp");g_remember=1;
 }
 
 /* ---------------------------------------------------------- quality */
@@ -1466,7 +1525,8 @@ static void account_logout(void)
     memset(&g_auth,0,sizeof(g_auth));
     memset(account_oauth,0,sizeof(account_oauth));
     account_n=0;
-    sceIoRemove(AUTH_FILE);
+    g_remember=0;vault_delete();settings_save();
+    secure_storage_wipe(&g_auth_job,sizeof(g_auth_job));
     g_tabs[TAB_FOLLOWED].count=0;
     tab_load(TAB_FOLLOWED);
     toast(vt_msg("Has cerrado sesion"));
@@ -1696,9 +1756,9 @@ static void region_screen(void)
 }
 static void recordings_screen(const twitch_stream_t *channel);
 static const char *setting_group(int i){
-    static const char *pt[]={"Informações de streaming","Interface e idioma","Conta e privacidade","Armazenamento e sobre","Voltar"};
-    static const char *es[]={"Información de streaming","Interfaz e idioma","Cuenta y privacidad","Almacenamiento y acerca de","Volver"};
-    static const char *en[]={"Streaming information","Interface and language","Account and privacy","Storage and about","Back"};
+    static const char *pt[]={"Informações de streaming","Interface e idioma","Segurança e privacidade","Armazenamento e sobre","Voltar"};
+    static const char *es[]={"Información de streaming","Interfaz e idioma","Seguridad y privacidad","Almacenamiento y acerca de","Volver"};
+    static const char *en[]={"Streaming information","Interface and language","Security and privacy","Storage and about","Back"};
     return (vt_lang_current()==2?pt:vt_lang_current()==1?es:en)[i];
 }
 static const char *setting_label(int id){
@@ -1706,8 +1766,10 @@ static const char *setting_label(int id){
     case 1:return vt_tr(VT_I_LANGUAGE);case 2:return vt_tr(VT_I_TOUCH);case 3:return vt_tr(VT_I_CHAT);
     case 4:return vt_tr(VT_I_CLEAR_CACHE);case 5:return vt_tr(VT_I_ABOUT);
     case 6:return vt_opt(VT_O_PROFILE);case 7:return vt_opt(VT_O_AUTO);case 8:return vt_opt(VT_O_DIAG);
-    case 9:return vt_opt(VT_O_REMEMBER);case 10:return region_title();
+    case 9:return privacy_text("Salvar sessão no cofre","Guardar sesión en bóveda","Remember session in vault");case 10:return region_title();
     case 11:return vt_lang_current()==2?"Modo de interface":"Layout";
+    case 12:return privacy_text("Política de privacidade","Política de privacidad","Privacy policy");
+    case 13:return privacy_text("Apagar sessão local","Eliminar sesión local","Delete local session");
     default:return vt_tr(VT_I_BACK);}
 }
 static void setting_action(int id){
@@ -1716,14 +1778,16 @@ static void setting_action(int id){
     case 4:img_clear();toast(vt_msg("Thumbnail cache cleared"));break;
     case 5:modal_message("VitaTwitch — Credits",vt_lang_current()==2?"Original: Dexlei. Dono e mantenedor do fork: joaopedr00000 (GitHub). Apaixonado por consoles portáteis, adoro contribuir com a comunidade.":vt_lang_current()==1?"Original: Dexlei. Dueño y mantenedor del fork: joaopedr00000 (GitHub). Me apasionan las consolas portátiles y contribuir a la comunidad.":"Original: Dexlei. Fork owner and maintainer: joaopedr00000 (GitHub). I love handheld consoles and contributing to the community.");break;
     case 6:g_profile=(g_profile+1)%VT_PROFILE_COUNT;break;case 7:g_auto_quality=!g_auto_quality;break;case 8:g_diag=!g_diag;break;
-    case 9:g_remember=!g_remember;if(g_remember&&g_logged)auth_save(&g_auth,AUTH_FILE);else sceIoRemove(AUTH_FILE);break;
+    case 9:vault_remember_toggle();break;
     case 10:region_screen();break;
+    case 12:modal_message("Privacy",privacy_text("A Twitch e os provedores de emotes podem ver seu IP. O cofre protege a sessão em repouso, não um console comprometido. Sem cofre, a sessão não é salva.","Twitch y los proveedores de emotes pueden ver su IP. La bóveda protege la sesión almacenada, no una consola comprometida. Sin bóveda no se guarda la sesión.","Twitch and emote providers can see your IP. The vault protects stored credentials, not a compromised console. Without the vault the session is not saved."));break;
+    case 13:account_logout();break;
     case 11:g_tv_layout=!g_tv_layout;g_tv_home=1;g_tv_nav=0;g_tv_nav_focus=0;g_side_focus=-1;g_game_filter[0]=g_game_id[0]=g_game_slug[0]=0;g_tabs[g_tab].scroll=0;break;
     }settings_save();
 }
 static void extras_menu(void){
-    static const int ids[4][6]={{3,6,7,8,10,0},{1,2,11,0,0,0},{9,0,0,0,0,0},{4,5,0,0,0,0}};
-    static const int counts[]={6,4,2,3};
+    static const int ids[4][6]={{3,6,7,8,10,0},{1,2,11,0,0,0},{9,12,13,0,0,0},{4,5,0,0,0,0}};
+    static const int counts[]={6,4,4,3};
     int group=-1,sel=0,armed=0;
     for(;;){
         int n=group<0?5:counts[group],x=130,y=58,w=700,h=420,row=49;
@@ -2729,8 +2793,7 @@ int main(void)
     for (int t = 0; t < TAB_COUNT; t++)
         g_tabs[t].sel = t == TAB_SEARCH ? -1 : 0;
 
-    if(!g_remember)sceIoRemove(AUTH_FILE);
-    if (g_remember && auth_load(&g_auth, AUTH_FILE) == 0) {
+    if (vault_restore()) {
         LOGI("sesion guardada de @%s, comprobando", g_auth.login);
         g_logged = 1;
         g_tab = TAB_FOLLOWED;
@@ -2852,6 +2915,7 @@ int main(void)
         task_cancel(&g_auth_task);
         task_wait(&g_auth_task);
     }
+    secure_storage_lock();secure_storage_wipe(&g_auth,sizeof(g_auth));secure_storage_wipe(&g_auth_job,sizeof(g_auth_job));secure_storage_wipe(account_oauth,sizeof(account_oauth));
     img_shutdown();
     if(side_icon_atlas)vita2d_free_texture(side_icon_atlas);
     vita2d_fini();

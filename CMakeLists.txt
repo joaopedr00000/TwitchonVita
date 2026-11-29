@@ -30,6 +30,7 @@ add_executable(${PROJECT_NAME}
   src/playback_policy.c
   src/json.c
   src/auth.c
+  src/secure_storage.c
   src/task.c
   src/images.c
   src/image_decode.c

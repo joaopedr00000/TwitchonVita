@@ -35,6 +35,7 @@ int auth_parse_device(const char *json, auth_device_t *d, char *err, size_t errl
 int auth_parse_token(const char *json, auth_t *a, char *err, size_t errlen);
 int auth_parse_validate(const char *json, auth_t *a);
 
+int auth_load_legacy(auth_t *a,const char *path);
 int auth_load(auth_t *a, const char *path);
 int auth_save(const auth_t *a, const char *path);
 

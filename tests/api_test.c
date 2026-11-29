@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "auth.h"
+#include "secure_storage.h"
 #include "json.h"
 #include "twitch.h"
 
@@ -173,6 +174,8 @@ int main(int argc, char **argv)
           !strcmp(a.login, "someone") && !strcmp(a.user_id, "123"), "validate response parsed");
     strcpy(a.display, "Some One");
     strcpy(a.avatar, "https://x/y.png");
+    remove("auth_test.txt");
+    CHECK(secure_storage_unlock("auth_test.txt","test password 123",1)==0,"vault initialized");
     auth_save(&a, "auth_test.txt");
     auth_t b;
     CHECK(auth_load(&b, "auth_test.txt") == 0 && !memcmp(&a, &b, sizeof(a)), "auth file round trip");
