@@ -19,7 +19,10 @@ static int native_preferred;
 int http_tls_state(void){return __atomic_load_n(&tls_state,__ATOMIC_RELAXED);}
 int http_global_init(void)
 {
-    return curl_global_init(CURL_GLOBAL_ALL) == CURLE_OK ? 0 : -1;
+    if(vt_tls_seed()<0)LOGW("TLS initial RNG unavailable; retry on connection");
+    CURLcode rc=curl_global_init(CURL_GLOBAL_ALL);
+    if(rc!=CURLE_OK)LOGE("curl global init code=%d",(int)rc);
+    return rc == CURLE_OK ? 0 : -1;
 }
 
 void http_global_term(void)
@@ -117,6 +120,7 @@ int http_request(CURL *c, const char *url, const char *post_body,
         REQUEST_OPT(CURLOPT_POSTFIELDSIZE,(long)strlen(post_body));
     }else{REQUEST_OPT(CURLOPT_HTTPGET,1L);}
     for(unsigned hop=0;;hop++){
+        if(vt_tls_seed()<0){res=CURLE_SSL_CONNECT_ERROR;break;}
         res=curl_easy_perform(c);
         curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,status);
         if(res!=CURLE_OK||!may_redirect||(*status!=301&&*status!=302&&*status!=303&&*status!=307&&*status!=308))break;
@@ -169,27 +173,27 @@ static int native_request(const char *url,const char *body,const char *oauth,int
     if(identity&&mode!=2)return -CURLE_BAD_FUNCTION_ARGUMENT;
     if(range&&(api||identity||body||oauth))return -CURLE_BAD_FUNCTION_ARGUMENT;
     *status=0;buf_reset(out);if(out->data)out->data[0]=0;
-    int ssl=0,http=0,tpl=-1,conn=-1,req=-1,rc=-1,code=0;const char *stage="module";
+    int ssl=0,http=0,tpl=-1,conn=-1,req=-1,rc=-1,code=0;int stage=0;
     char auth[160]="",chunk[4096];http_native_lock();
 #define NATIVE(expr) do{rc=(expr);if(rc<0)goto done;}while(0)
     if(abort_flag&&*abort_flag)goto done;
     if(sceSysmoduleIsLoaded(SCE_SYSMODULE_HTTPS)!=0)NATIVE(sceSysmoduleLoadModule(SCE_SYSMODULE_HTTPS));
-    stage="ssl-init";NATIVE(sceSslInit(1024*1024));ssl=1;
-    stage="http-init";NATIVE(sceHttpInit(1024*1024));http=1;
-    stage="verify";NATIVE(sceHttpsEnableOption(VT_NATIVE_VERIFY));
-    stage="template";NATIVE(tpl=sceHttpCreateTemplate("VitaTwitch/1.34",SCE_HTTP_VERSION_1_1,0));
+    stage=1;NATIVE(sceSslInit(1024*1024));ssl=1;
+    stage=2;NATIVE(sceHttpInit(1024*1024));http=1;
+    stage=3;NATIVE(sceHttpsEnableOption(VT_NATIVE_VERIFY));
+    stage=4;NATIVE(tpl=sceHttpCreateTemplate("VitaTwitch/1.34",SCE_HTTP_VERSION_1_1,0));
     NATIVE(sceHttpSetResolveTimeOut(tpl,3000000));NATIVE(sceHttpSetResolveRetry(tpl,1));
     NATIVE(sceHttpSetConnectTimeOut(tpl,5000000));NATIVE(sceHttpSetSendTimeOut(tpl,5000000));NATIVE(sceHttpSetRecvTimeOut(tpl,5000000));
     NATIVE(sceHttpSetAutoRedirect(tpl,SCE_HTTP_DISABLE));NATIVE(sceHttpSetCookieEnabled(tpl,SCE_HTTP_DISABLE));
     NATIVE(sceHttpSetResponseHeaderMaxSize(tpl,16384));
-    stage="connection";NATIVE(conn=sceHttpCreateConnectionWithURL(tpl,url,SCE_HTTP_DISABLE));
+    stage=5;NATIVE(conn=sceHttpCreateConnectionWithURL(tpl,url,SCE_HTTP_DISABLE));
     NATIVE(req=sceHttpCreateRequestWithURL(conn,body?SCE_HTTP_METHOD_POST:SCE_HTTP_METHOD_GET,url,body?strlen(body):0));
     if(api)NATIVE(sceHttpAddRequestHeader(req,"Client-Id",TWITCH_CLIENT_ID,SCE_HTTP_HEADER_OVERWRITE));
     if(oauth&&*oauth){snprintf(auth,sizeof(auth),"%s %s",(gql||identity)?"OAuth":"Bearer",oauth);NATIVE(sceHttpAddRequestHeader(req,"Authorization",auth,SCE_HTTP_HEADER_OVERWRITE));}
     NATIVE(sceHttpAddRequestHeader(req,"Accept-Encoding","identity",SCE_HTTP_HEADER_OVERWRITE));
     if(body)NATIVE(sceHttpAddRequestHeader(req,"Content-Type",mode==2?"application/x-www-form-urlencoded":mode==1?"application/json":"text/plain;charset=UTF-8",SCE_HTTP_HEADER_OVERWRITE));
     if(range)NATIVE(sceHttpAddRequestHeader(req,"Range",range,SCE_HTTP_HEADER_OVERWRITE));
-    stage="send";if(abort_flag&&*abort_flag){rc=-1;goto done;}NATIVE(sceHttpSendRequest(req,body,body?(unsigned)strlen(body):0));
+    stage=6;if(abort_flag&&*abort_flag){rc=-1;goto done;}NATIVE(sceHttpSendRequest(req,body,body?(unsigned)strlen(body):0));
     NATIVE(sceHttpGetStatusCode(req,&code));*status=code;
     size_t limit=(api||identity)?2u*1024u*1024u:16u*1024u*1024u;
     if(max_bytes&&max_bytes<limit)limit=max_bytes;
@@ -206,13 +210,13 @@ static int native_request(const char *url,const char *body,const char *oauth,int
         if(*total&&*total!=full){rc=-1;goto done;}
         *total=full;limit=(size_t)(end-start+1);
     }
-    stage="read";while(!(abort_flag&&*abort_flag)){
+    stage=7;while(!(abort_flag&&*abort_flag)){
         int n=sceHttpReadData(req,chunk,sizeof(chunk));if(n<0){rc=n;goto done;}if(!n){rc=range&&out->size!=limit?-1:0;goto done;}
         if(out->size>limit||(size_t)n>limit-out->size||buf_append(out,chunk,(size_t)n)<0){rc=-1;goto done;}
     }rc=-1;
 done:
     if(rc<0){int se=0;unsigned detail=0;if(req>=0)sceHttpsGetSslError(req,&se,&detail);
-        LOGW("native HTTPS: stage=%s rc=%08X ssl=%08X detail=%08X",stage,(unsigned)rc,(unsigned)se,detail);
+        LOGW("native HTTPS: stage=%d rc=%08X ssl=%08X detail=%08X",stage,(unsigned)rc,(unsigned)se,detail);
         if(!(abort_flag&&*abort_flag))__atomic_store_n(&tls_state,-2,__ATOMIC_RELAXED);
         buf_reset(out);if(out->data)out->data[0]=0;}
     else {LOGI("native HTTPS: HTTP %ld bytes=%u",*status,(unsigned)out->size);if(*status)__atomic_store_n(&tls_state,2,__ATOMIC_RELAXED);}

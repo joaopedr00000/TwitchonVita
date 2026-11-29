@@ -30,3 +30,5 @@
 - Fix category selection by carrying the exact category ID/name through the worker, querying the selected game by ID/name, rejecting unrelated stream rows and applying the same filter in TV and handheld interfaces.
 
 - Use native Vita TCP sockets for the primary encrypted IRC path (no cURL allocation during native TCP connection); retain verified OpenSSL handshake and bounded connect timeout, log native failures and retain cURL fallback. Host tests cover shared TLS logic, not the native Vita socket API.
+
+- Hardware logs show curl 27 before playback and IRC errors 27/35. Seed OpenSSL from the Vita kernel CSPRNG before initialization and connection attempts, keep verified TLS fail-closed, and log numeric native HTTPS/TLS stages and OpenSSL error codes without secret-bearing strings. Native HTTPS stages 0=module, 1=SSL init, 2=HTTP init, 3=verify, 4=template, 5=connection, 6=send, 7=read. IRC stages 1=RNG, 2=TCP, 3=SSL_CTX, 4=CA, 5=SSL object, 6=BIO, 7=handshake. The entropy hypothesis requires hardware confirmation.

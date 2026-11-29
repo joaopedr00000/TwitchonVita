@@ -962,7 +962,7 @@ static void *chat_thread(void *argp)
                 curl_easy_setopt(c,CURLOPT_XFERINFOFUNCTION,abort_cb);
                 curl_easy_setopt(c,CURLOPT_NOPROGRESS,0L);
                 rc=vt_tls_configure(c);
-                if(rc==CURLE_OK)rc=curl_easy_perform(c);
+                if(rc==CURLE_OK)rc=vt_tls_seed()==0?curl_easy_perform(c):CURLE_SSL_CONNECT_ERROR;
                 if(rc!=CURLE_OK){LOGW("chat: verified curl IRC failed code=%d",(int)rc);curl_easy_cleanup(c);transport.curl=NULL;}
             }else rc=CURLE_OUT_OF_MEMORY;
         }

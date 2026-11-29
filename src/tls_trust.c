@@ -3,11 +3,33 @@
 #include <openssl/ssl.h>
 #include <openssl/pem.h>
 #include <openssl/err.h>
+#include <openssl/rand.h>
+#include <openssl/crypto.h>
 #include <string.h>
 #include <stdio.h>
 #ifdef __vita__
 #include "log.h"
+#include <psp2/kernel/rng.h>
 #endif
+
+/* Vita/newlib may not expose the OS entropy sources OpenSSL expects.
+ * Seed from the kernel CSPRNG; do not substitute timestamps or rand().
+ * Each calling thread gets a chance to instantiate its OpenSSL DRBG. */
+int vt_tls_seed(void){
+#ifdef __vita__
+    unsigned char entropy[64];
+    int rc=sceKernelGetRandomNumber(entropy,sizeof(entropy));
+    if(rc!=0){OPENSSL_cleanse(entropy,sizeof(entropy));LOGE("TLS kernel RNG rc=%08X",(unsigned)rc);return -1;}
+    ERR_clear_error();
+    RAND_seed(entropy,sizeof(entropy));
+    OPENSSL_cleanse(entropy,sizeof(entropy));
+    int ok=RAND_status();
+    if(ok!=1)LOGE("TLS RNG not ready openssl=%08lX",ERR_peek_last_error());
+    return ok==1?0:-1;
+#else
+    return RAND_status()==1?0:-1;
+#endif
+}
 
 /* Avoid cross-context reference counting on the Vita OpenSSL port.
  * Import roots incrementally into the SSL_CTX's own certificate store.

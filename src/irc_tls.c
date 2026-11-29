@@ -118,6 +118,10 @@ CURLcode vt_irc_tls_open(vt_irc_tls_t *t,const char *host,unsigned port,
         return CURLE_BAD_FUNCTION_ARGUMENT;
     memset(t,0,sizeof(*t));
     CURLcode rc=CURLE_SSL_CONNECT_ERROR;
+    int stage=1,ssl_error=0;
+    long verify=0;
+    if(vt_tls_seed()<0)goto fail;
+    stage=2;
 #ifdef __vita__
     rc=native_connect(t,host,port,stop);
     if(rc!=CURLE_OK)goto fail;
@@ -136,23 +140,25 @@ CURLcode vt_irc_tls_open(vt_irc_tls_t *t,const char *host,unsigned port,
 #undef SET
     rc=curl_easy_perform(t->tcp);if(rc!=CURLE_OK)goto fail;
 #endif
-    rc=CURLE_SSL_CONNECT_ERROR;
+    stage=3;rc=CURLE_SSL_CONNECT_ERROR;
+    ERR_clear_error();
     t->ctx=SSL_CTX_new(TLS_client_method());if(!t->ctx){rc=CURLE_OUT_OF_MEMORY;goto fail;}
     if(SSL_CTX_set_min_proto_version(t->ctx,TLS1_2_VERSION)!=1)goto fail;
     SSL_CTX_set_verify(t->ctx,SSL_VERIFY_PEER,NULL);
-    rc=vt_tls_install_ca(t->ctx);if(rc!=CURLE_OK)goto fail;
+    stage=4;rc=vt_tls_install_ca(t->ctx);if(rc!=CURLE_OK)goto fail;
     rc=CURLE_SSL_CONNECT_ERROR;
-    t->ssl=SSL_new(t->ctx);if(!t->ssl){rc=CURLE_OUT_OF_MEMORY;goto fail;}
+    stage=5;t->ssl=SSL_new(t->ctx);if(!t->ssl){rc=CURLE_OUT_OF_MEMORY;goto fail;}
     X509_VERIFY_PARAM_set_hostflags(SSL_get0_param(t->ssl),X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
     if(SSL_set1_host(t->ssl,host)!=1||SSL_set_tlsext_host_name(t->ssl,host)!=1)goto fail;
     SSL_set_mode(t->ssl,SSL_MODE_ENABLE_PARTIAL_WRITE|SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
-    t->method=BIO_meth_new(BIO_TYPE_SOURCE_SINK|BIO_get_new_index(),"curl TCP");
+    stage=6;t->method=BIO_meth_new(BIO_TYPE_SOURCE_SINK|BIO_get_new_index(),"curl TCP");
     if(!t->method||!BIO_meth_set_create(t->method,bio_create)||!BIO_meth_set_destroy(t->method,bio_destroy)||
        !BIO_meth_set_read(t->method,bio_read)||!BIO_meth_set_write(t->method,bio_write)||
        !BIO_meth_set_ctrl(t->method,bio_ctrl))goto fail;
     BIO *bio=BIO_new(t->method);if(!bio)goto fail;
     BIO_set_data(bio,t);SSL_set_bio(t->ssl,bio,bio);
     SSL_set_connect_state(t->ssl);
+    stage=7;
     for(unsigned i=0;i<1200;i++){
         if(stop&&*stop){rc=CURLE_ABORTED_BY_CALLBACK;goto fail;}
         ERR_clear_error();
@@ -162,13 +168,19 @@ CURLcode vt_irc_tls_open(vt_irc_tls_t *t,const char *host,unsigned port,
             return CURLE_OK;
         }
         int error=SSL_get_error(t->ssl,n);
+        ssl_error=error;verify=SSL_get_verify_result(t->ssl);
         if(SSL_get_verify_result(t->ssl)!=X509_V_OK){rc=CURLE_PEER_FAILED_VERIFICATION;goto fail;}
         if(error!=SSL_ERROR_WANT_READ&&error!=SSL_ERROR_WANT_WRITE)goto fail;
         delay_ms(10);
     }
     rc=CURLE_OPERATION_TIMEDOUT;
 fail:
-    vt_irc_tls_close(t);return rc;
+#ifdef __vita__
+    LOGW("IRC TLS stage=%d curl=%d ssl=%d verify=%ld openssl=%08lX",stage,(int)rc,ssl_error,verify,ERR_peek_last_error());
+#else
+    (void)stage;(void)ssl_error;(void)verify;
+#endif
+    ERR_clear_error();vt_irc_tls_close(t);return rc;
 }
 static CURLcode tls_result(vt_irc_tls_t *t,int n,size_t *count,int writing){
     *count=0;
