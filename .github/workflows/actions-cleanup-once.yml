@@ -1,0 +1,54 @@
+name: One-time reviewed Actions cleanup
+on:
+  push:
+    branches: ['maintenance/actions-cleanup-20261129-b']
+    paths: ['.github/workflows/actions-cleanup-once.yml']
+permissions:
+  actions: write
+  contents: read
+jobs:
+  cleanup:
+    if: github.repository == 'joaopedr00000/TwitchonVita' && github.event.before == '821a7163dd343f33ff66011cda82d58bef05fc0f'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Remove reviewed obsolete runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATES: '[{"id":46297607199,"sha":"20a0dfff60a2fa320d27f4fe1f650088e4381369","c":"success","allowArtifact":false},{"id":46297432963,"sha":"24315df33fbe10190e08d7d921d87b55a49f4810","c":"cancelled","allowArtifact":false},{"id":46294744889,"sha":"c8e9704afb88224bb81f161749d62325ebb33a12","c":"success","allowArtifact":false},{"id":46293727168,"sha":"c9f8aea01f7539db6426bb13f34fcbb0e68b9f61","c":"success","allowArtifact":false},{"id":46293588964,"sha":"a0f2bcf254283aa05981012d540e150a186bcd1a","c":"cancelled","allowArtifact":false},{"id":46293466415,"sha":"35f7dafb4c5740c41fc638b6be859a66efdc0c56","c":"cancelled","allowArtifact":false},{"id":46293252182,"sha":"af9479d1c9a428d09036e57dd28b609d3ef5f110","c":"success","allowArtifact":false},{"id":46292528705,"sha":"7f081158bbfa467ccd5e8c06e99b9ae420e554c2","c":"success","allowArtifact":false},{"id":46292374233,"sha":"ec65281c9dae55c2897ae69383fe92f4eed47959","c":"cancelled","allowArtifact":false},{"id":46244465378,"sha":"4f325aae70ea9cb889f26b31cd7d7b56054a27ce","c":"success","allowArtifact":false},{"id":46244409852,"sha":"8063e88dafd62e6599ff1e63bd62bc6511c993eb","c":"cancelled","allowArtifact":false},{"id":46244257310,"sha":"5d19888ce7d9fa9d9d6e19fa50eb0fc432868e7c","c":"failure","allowArtifact":false},{"id":46244213882,"sha":"6789aadc1f7cc47ce9e0f3774b33ad799838c5c5","c":"cancelled","allowArtifact":false},{"id":46243637585,"sha":"c4453a65d22802f67f2cd3e442e8a9abf55903f6","c":"success","allowArtifact":false},{"id":46243568632,"sha":"c1c193efc183a6e8a031ee2b3f37b15016acc962","c":"failure","allowArtifact":false},{"id":46243241328,"sha":"94ac235c03bf14669ea3ca73f57b8b768da3e780","c":"failure","allowArtifact":false},{"id":46242848523,"sha":"2c116915acfbf4dcc8746858de4c839034022670","c":"success","allowArtifact":false},{"id":46242662602,"sha":"31d168e0f9c0b30b47fb39bb34f0a533a1317f2e","c":"success","allowArtifact":false},{"id":46241764177,"sha":"0c1bb6e20358f9f33297a44c8ba224de7e33c421","c":"success","allowArtifact":false},{"id":46241500245,"sha":"f7f60fa9eecb697c91556e8050841adbe1614753","c":"success","allowArtifact":false},{"id":46115834568,"sha":"3bc0998a4c68a78cef2a2bd18e18855f5e52b7fa","c":"success","allowArtifact":true},{"id":46115718245,"sha":"fab21490df2adef5ece926308f92eef3b7bf6425","c":"failure","allowArtifact":false},{"id":46114603297,"sha":"09249ab84d074c89f679bff919fe7bb2cccd902e","c":"success","allowArtifact":true},{"id":46114553282,"sha":"237ce0ba83df230f847025a4deb8e131a811f2a8","c":"cancelled","allowArtifact":false},{"id":46114495080,"sha":"fce29d77d60bfa0a6ebdeb48b92ccc7449016de6","c":"cancelled","allowArtifact":false},{"id":46113695155,"sha":"c1c33809d7b4db0f1bfff60c9b9b568ae51f4387","c":"success","allowArtifact":true},{"id":46113554208,"sha":"22af73fec5d0cf7f4aae22c76aa455e7b4b55bf2","c":"success","allowArtifact":true},{"id":46113151448,"sha":"aa38d25247fd74addb1ef15a50ad4f372761b5d9","c":"success","allowArtifact":true},{"id":46112354859,"sha":"df321e1f2cac6d925c39be1dca5d66db2e8c5d0f","c":"success","allowArtifact":true},{"id":46112218570,"sha":"cb2d92ac9ec25e41d7fe1a07121e3a32a816720b","c":"success","allowArtifact":true},{"id":46112173173,"sha":"2b5c665dbe5c8635428cbfcdabe70a988af3d4d6","c":"cancelled","allowArtifact":false},{"id":46111436864,"sha":"e3e547bae08a09a565011d497bfa84d37abe8240","c":"success","allowArtifact":true},{"id":46110851715,"sha":"1b79964ca72562a2bcbcebce83bd4c0276e063b8","c":"success","allowArtifact":true},{"id":46109674416,"sha":"9c93e67f75a7fed53f66a137293c5d29c194989e","c":"success","allowArtifact":true},{"id":46109540565,"sha":"29fd943f63979b82c7d1c4c9455c236e1853c047","c":"success","allowArtifact":true},{"id":46109173985,"sha":"997eb39038f656843638e7a46276def1bc6f7c59","c":"success","allowArtifact":true},{"id":46108567878,"sha":"d60a5a0e787db6996339acd507b26e4b1b655a94","c":"success","allowArtifact":true},{"id":46108236275,"sha":"1595e8f63ec1dac6c19de060528eca60fcde7866","c":"failure","allowArtifact":false},{"id":46107050063,"sha":"340b20fc91bfca8d508a2f320a1f0c09224bab06","c":"success","allowArtifact":true},{"id":46106034511,"sha":"b3b2e8b972c5034cb926f1dabbb432f53502cacb","c":"success","allowArtifact":true},{"id":46105704113,"sha":"3090978ae771ac35c9f4e9705d07ccd99eee2ee6","c":"success","allowArtifact":true},{"id":46105234756,"sha":"81d7260fbe5aadef74900c082401257a7684f5c8","c":"success","allowArtifact":true},{"id":46104642128,"sha":"a139a64bf2482062d88aa627b2c6133f673346d2","c":"success","allowArtifact":true},{"id":46104442508,"sha":"f9b6dc6efbae45de425a27ab95dc774093b9dd18","c":"success","allowArtifact":true},{"id":46103863840,"sha":"eefcd28a4287f216f77df69418b6643792f26348","c":"success","allowArtifact":true},{"id":46103732040,"sha":"10b1d36d6025c18033550aea40e784dccb5442d8","c":"success","allowArtifact":true},{"id":46103519755,"sha":"2897a2ad0d86853541bf46b704e2162c5f1de68a","c":"success","allowArtifact":true},{"id":46102894189,"sha":"f6e5c154634eb8464a3c089c3c8d00febac26438","c":"success","allowArtifact":true},{"id":46102802732,"sha":"c5ee7012a1c8d7cdd703db6d76a05c78feb9fb5a","c":"success","allowArtifact":true},{"id":46096136768,"sha":"73736bf26fdd9f381b5b67f8dd85245de720794e","c":"success","allowArtifact":true},{"id":46095328915,"sha":"0c2a019d6863c18374987e4decc13576dde9ca9f","c":"success","allowArtifact":true},{"id":46094998592,"sha":"7d982b7baa350613287eaa694882b43c0f8abba1","c":"success","allowArtifact":true},{"id":46094321601,"sha":"451c0e1d83cf9d794436d7c714f83a2801e0ed46","c":"success","allowArtifact":true},{"id":46094214582,"sha":"14ff56129765caccd81f79d02080dcd0a017494a","c":"success","allowArtifact":true},{"id":46093808560,"sha":"99758b2318bbbda5d58ee4693637482632c7700f","c":"success","allowArtifact":true},{"id":46092449793,"sha":"7a8c143522b61762d65714fdfb2d1595e6965401","c":"success","allowArtifact":true},{"id":46092379616,"sha":"cfe0918fd69c1eab1bbf3c311ccea37a783ec5fc","c":"success","allowArtifact":true},{"id":46092006503,"sha":"0550ec66a037e66e09a503bf4e025389a3842611","c":"success","allowArtifact":true},{"id":46084973914,"sha":"bd5fb8f72e6d1c92612c9bdfc688318ab58d88fc","c":"success","allowArtifact":true},{"id":46084776540,"sha":"89bda672a7304aa563c7b98844ec2e342d8f6dff","c":"success","allowArtifact":true},{"id":46069892784,"sha":"f021c9cb40dab375911196de8f464aba12b03498","c":"success","allowArtifact":true},{"id":46069288705,"sha":"8785b41a8cc09b0442705cae536575db3d7b2731","c":"success","allowArtifact":true},{"id":46068144541,"sha":"b7211633547a66d4a6c1b2ab88d9b8990f0a505c","c":"success","allowArtifact":true},{"id":45968029839,"sha":"919aee5521f4dbb4ea6da59818eb9a435d77312d","c":"success","allowArtifact":true},{"id":45966733605,"sha":"65ece96c8624a41b228cea621f155459d5a057b5","c":"success","allowArtifact":true},{"id":45965865718,"sha":"b3b1633351f0ef7e1ee60073b155922fedcc8701","c":"success","allowArtifact":true},{"id":45965257302,"sha":"b0797f87594fbcd9699a74cd10fd9ff87c2cecf5","c":"success","allowArtifact":true},{"id":45964505332,"sha":"c8ac8012c3a20f4a7447ce3212c7f54be2c579bf","c":"success","allowArtifact":true},{"id":45964165986,"sha":"d9db349da2619b7ae579efd641a01438e2e7b0b7","c":"success","allowArtifact":true},{"id":45963854039,"sha":"928b6cf49c807e82bec05f55261d177ef5e00008","c":"success","allowArtifact":true},{"id":45963414492,"sha":"22f6cba3b29147e5c85256ef85fd7c57c7cb2b48","c":"success","allowArtifact":true},{"id":45962971319,"sha":"955ab5c062dd29ce2a40e8fce594425acc356e0a","c":"success","allowArtifact":true},{"id":45962092243,"sha":"b627cc4fcb3c36111bfceaddd9cc7e61158caad5","c":"success","allowArtifact":true},{"id":45961857847,"sha":"048195fac0cce9bb6abfeec7ca8b35174b4503fc","c":"success","allowArtifact":true}]'
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, time
+          repo = os.environ['GITHUB_REPOSITORY']
+          def api(path, *args):
+              return subprocess.check_output(['gh','api',path,*args],text=True)
+          tags = {t['commit']['sha'] for page in json.loads(api(f'repos/{repo}/tags?per_page=100','--paginate','--slurp')) for t in page}
+          removed = skipped = failed = 0
+          for c in json.loads(os.environ['CANDIDATES']):
+              i = c['id']
+              if str(i) == os.environ['GITHUB_RUN_ID'] or c['sha'] in tags:
+                  skipped += 1
+                  continue
+              endpoint = f'repos/{repo}/actions/runs/{i}'
+              try:
+                  r = json.loads(api(endpoint))
+                  if (r['status'],r['head_sha'],r['conclusion']) != ('completed',c['sha'],c['c']):
+                      skipped += 1
+                      continue
+                  if c['c'] == 'success' and not c['allowArtifact']:
+                      if json.loads(api(endpoint+'/artifacts?per_page=1'))['total_count']:
+                          skipped += 1
+                          continue
+                  api(endpoint,'-X','DELETE','--silent')
+                  removed += 1
+                  print(f'Deleted {i} ({c["c"]})',flush=True)
+                  time.sleep(1)
+              except Exception as e:
+                  failed += 1
+                  print(f'Could not delete {i}: {e}',flush=True)
+          summary = f'Removed: {removed}\nSkipped: {skipped}\nFailed: {failed}\n'
+          print(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write(summary)
+          raise SystemExit(bool(failed))
+          PY
