@@ -11,4 +11,4 @@ This branch produces experimental artifacts only. Do not publish as a stable rel
 - Sign only a reviewed VPK after all required checks. Run scripts/release_sign.py sign VPK manifest.json manifest.sig PRIVATE_KEY VERSION FULL_COMMIT_SHA. Users verify with the same arguments, mode verify and the trusted PUBLIC_KEY. SHA-256 alone does not authenticate the publisher.
 - No production signing key is configured and no release is signed or published by this workflow.
 
-Review cppcheck.xml and tracked-text credential scan results. Audit transitive SDK components and historical secrets separately. Playback idle-lock behavior must be tested without losing unrelated settings or resuming a credentialed player after lock. Never treat a passing experimental build as production approval.
+Review static-analysis.txt and tracked-text credential scan results. Audit transitive SDK components and historical secrets separately. Playback idle-lock behavior must be tested without losing unrelated settings or resuming a credentialed player after lock. Never treat a passing experimental build as production approval.

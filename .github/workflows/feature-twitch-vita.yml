@@ -24,15 +24,18 @@ jobs:
         run: python3 tests/secret_scan.py
       - name: Static analysis of portable C modules
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq cppcheck
-          cppcheck --enable=warning,performance,portability --inline-suppr --std=c11 --xml --xml-version=2 -DVT_NO_NET -Isrc src/json.c src/m3u8.c src/ts_demux.c src/mp4_demux.c src/log.c src/net_policy.c src/auth.c 2>cppcheck.xml
-          test -s cppcheck.xml
+          set -euo pipefail
+          clang --version > static-analysis.txt
+          for module in json m3u8 ts_demux mp4_demux log net_policy auth; do
+            echo "=== $module ===" >> static-analysis.txt
+            clang --analyze -Xanalyzer -analyzer-output=text -std=gnu11 -DVT_NO_NET -Isrc "src/$module.c" >> static-analysis.txt 2>&1
+          done
+          cat static-analysis.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: security-static-analysis
-          path: cppcheck.xml
+          path: static-analysis.txt
           if-no-files-found: warn
       - name: Verify release signing with ephemeral test keys
         run: python3 tests/release_sign_test.py
