@@ -53,6 +53,19 @@ void log_close(void)
     UNLOCK();
 }
 
+/* Never serialize untrusted string arguments. Numeric diagnostics remain.
+ * Call sites use constant format strings; unknown conversions fail closed. */
+static int numeric_format(const char *fmt)
+{
+    for(const char *p=fmt;*p;p++){
+        if(*p!='%')continue;
+        p++;if(!*p)return 0;if(*p=='%')continue;
+        p+=strspn(p,"-+ #0.123456789*");
+        p+=strspn(p,"hljztL");
+        if(!*p||!strchr("diouxXfFeEgGaA",*p))return 0;
+    }
+    return 1;
+}
 void log_write(char level, const char *fmt, ...)
 {
     char line[512];
@@ -60,7 +73,8 @@ void log_write(char level, const char *fmt, ...)
     int n = snprintf(line, sizeof(line), "[%5llu.%03llu] %c ", ms / 1000ULL, ms % 1000ULL, level);
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(line + n, sizeof(line) - (size_t)n - 1, fmt, ap);
+    if(numeric_format(fmt))vsnprintf(line + n, sizeof(line) - (size_t)n - 1, fmt, ap);
+    else snprintf(line+n,sizeof(line)-(size_t)n-1,"[redacted] %s",fmt);
     va_end(ap);
     /* one entry per line: flatten embedded newlines */
     for (char *p = line + n; *p; p++)
@@ -94,10 +108,7 @@ void log_write(char level, const char *fmt, ...)
 
 const char *log_url(const char *url, char *out, int cap)
 {
-    if (!url) url = "";
-    int i = 0;
-    for (; url[i] && url[i] != '?' && i < cap - 1; i++)
-        out[i] = url[i];
-    out[i] = 0;
+    (void)url;
+    if(cap>0)snprintf(out,(size_t)cap,"[URL redacted]");
     return out;
 }

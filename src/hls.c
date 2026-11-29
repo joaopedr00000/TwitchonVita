@@ -183,7 +183,7 @@ static void *hls_thread(void *argp)
         int bad=0,net=0,parsed=0;
         media_valid=0;
         if(!h->preview_playlist&&(!h->recorded||!vod_loaded)){
-            net=h->recorded?http_media_get(c,trust,h->url,&pl,&status,&h->abort_req):http_request(c,h->url,NULL,NULL,&pl,&status,&h->abort_req);
+            net=http_media_get(c,trust,h->url,&pl,&status,&h->abort_req);
             bad=net<0||status!=200;
         }
         const char *playlist=h->preview_playlist?h->preview_playlist:(const char*)pl.data;
@@ -282,7 +282,7 @@ static void *hls_thread(void *argp)
             if (s->map >= 0 && s->map < media.nmap && strcmp(h->map_loaded, media.map_url[s->map])) {
                 int iok = 0;
                 for (int attempt = 0; attempt < 2 && h->running && !iok; attempt++)
-                    iok = (h->recorded?http_media_get(c,trust,media.map_url[s->map],&seg,&status,&h->abort_req):http_request(c, media.map_url[s->map], NULL, NULL, &seg, &status, &h->abort_req)) == 0 &&
+                    iok = (http_media_get(c,trust,media.map_url[s->map],&seg,&status,&h->abort_req)) == 0 &&
                           status == 200;
                 if (iok && mp4_demux_set_init(&h->mp4, seg.data, seg.size) == 0) {
                     if (!h->map_loaded[0])
@@ -299,7 +299,7 @@ static void *hls_thread(void *argp)
             int ok = 0;
             unsigned long long t0 = sceKernelGetProcessTimeWide();
             for (int attempt = 0; attempt < 2 && h->running && !ok; attempt++) {
-                if ((h->recorded?http_media_get(c,trust,s->url,&seg,&status,&h->abort_req):http_request(c, s->url, NULL, NULL, &seg, &status, &h->abort_req)) == 0 &&
+                if ((http_media_get(c,trust,s->url,&seg,&status,&h->abort_req)) == 0 &&
                     status == 200)
                     ok = 1;
             }

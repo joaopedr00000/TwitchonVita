@@ -932,12 +932,12 @@ static void *chat_thread(void *argp)
             curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,10L);
             curl_easy_setopt(c,CURLOPT_TIMEOUT,12L);
             curl_easy_setopt(c,CURLOPT_NOSIGNAL,1L);
-            /* Legacy anonymous reader, no OAuth or other secret. */
-            curl_easy_setopt(c,CURLOPT_SSL_VERIFYPEER,0L);
-            curl_easy_setopt(c,CURLOPT_SSL_VERIFYHOST,0L);
+            /* Even anonymous chat must authenticate its peer. */
+            curl_easy_setopt(c,CURLOPT_PROXY,"");
             curl_easy_setopt(c,CURLOPT_XFERINFOFUNCTION,abort_cb);
             curl_easy_setopt(c,CURLOPT_NOPROGRESS,0L);
-            CURLcode rc=curl_easy_perform(c);
+            CURLcode rc=vt_tls_configure(c);
+            if(rc==CURLE_OK)rc=curl_easy_perform(c);
             if(rc==CURLE_OK){
                 char hello[160];snprintf(hello,sizeof(hello),"CAP REQ :twitch.tv/tags twitch.tv/commands\r\nPASS SCHMOOPIIE\r\nNICK justinfan%d\r\nJOIN #%s\r\n",10000+rand()%80000,C.login);
                 ok=irc_send(c,hello)==0;

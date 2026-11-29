@@ -27,8 +27,10 @@ static inline int buf_reserve(buf_t *b, size_t need)
     if (need <= b->cap)
         return 0;
     size_t ncap = b->cap ? b->cap : 4096;
-    while (ncap < need)
+    while (ncap < need) {
+        if(ncap>SIZE_MAX/2){ncap=need;break;}
         ncap *= 2;
+    }
     uint8_t *n = realloc(b->data, ncap);
     if (!n)
         return -1;
@@ -40,6 +42,7 @@ static inline int buf_reserve(buf_t *b, size_t need)
 static inline int buf_append(buf_t *b, const void *src, size_t len)
 {
     /* +1 keeps room for a NUL terminator so text bodies can be used as C strings. */
+    if (b->size==SIZE_MAX || len>SIZE_MAX-b->size-1 || (len&&!src))return -1;
     if (buf_reserve(b, b->size + len + 1) < 0)
         return -1;
     memcpy(b->data + b->size, src, len);

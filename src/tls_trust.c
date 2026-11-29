@@ -60,6 +60,7 @@ CURLcode vt_tls_configure(CURL *c)
     return rc;} }while(0)
     OPT(CURLOPT_SSL_VERIFYPEER,1L);
     OPT(CURLOPT_SSL_VERIFYHOST,2L);
+    OPT(CURLOPT_SSLVERSION,(long)CURL_SSLVERSION_TLSv1_2);
     OPT(CURLOPT_CAINFO,(char*)NULL);
     OPT(CURLOPT_CAPATH,(char*)NULL);
 #if LIBCURL_VERSION_NUM >= 0x074D00
@@ -71,8 +72,6 @@ CURLcode vt_tls_configure(CURL *c)
     if(!info||!info->ssl_version||strncmp(info->ssl_version,"OpenSSL/",8)!=0)return CURLE_NOT_BUILT_IN;
     OPT(CURLOPT_SSL_CTX_FUNCTION,trust_callback);
 #endif
-    OPT(CURLOPT_SSL_SESSIONID_CACHE,0L);
-    OPT(CURLOPT_FRESH_CONNECT,1L);
 #undef OPT
     return CURLE_OK;
 }

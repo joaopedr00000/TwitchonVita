@@ -1,5 +1,6 @@
 #include "http.h"
 #include "log.h"
+#include "tls_trust.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -51,16 +52,26 @@ CURL *http_new(void)
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, 20L);
     curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 64L * 1024L);
-    /* Restore original Vita HTTP compatibility mode. HTTPS remains encrypted
-     * but server authenticity is NOT verified. Never use this for IRC TLS. */
-    curl_easy_setopt(c, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS);
-    curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS, (long)CURLPROTO_HTTPS);
-    curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 0L);
-    curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 0L);
+    /* Fail closed: never disable peer/host verification. */
+#define SECOPT(k,v) do { if(curl_easy_setopt(c,k,v)!=CURLE_OK) goto fail; } while(0)
+    SECOPT(CURLOPT_PROTOCOLS,(long)CURLPROTO_HTTPS);
+    SECOPT(CURLOPT_REDIR_PROTOCOLS,(long)CURLPROTO_HTTPS);
+    SECOPT(CURLOPT_SSL_VERIFYPEER,1L);
+    SECOPT(CURLOPT_SSL_VERIFYHOST,2L);
+    SECOPT(CURLOPT_SSLVERSION,(long)CURL_SSLVERSION_TLSv1_2);
+    SECOPT(CURLOPT_MAXREDIRS,4L);
+    SECOPT(CURLOPT_UNRESTRICTED_AUTH,0L);
+    SECOPT(CURLOPT_AUTOREFERER,0L);
+    SECOPT(CURLOPT_PROXY,"");
+    if(vt_tls_configure(c)!=CURLE_OK)goto fail;
+#undef SECOPT
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, progress_cb);
     curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
     return c;
+fail:
+    curl_easy_cleanup(c);
+    return NULL;
 }
 
 void http_free(CURL *c)
@@ -78,6 +89,14 @@ int http_request(CURL *c, const char *url, const char *post_body,
         out->data[0] = 0;
     *status = 0;
 
+    if(!c||!url||strncmp(url,"https://",8)||strpbrk(url,"\r\n\\")||strlen(url)>16383)
+        return -CURLE_BAD_FUNCTION_ARGUMENT;
+    int api=!strncmp(url,"https://api.twitch.tv/helix/",sizeof("https://api.twitch.tv/helix/")-1)
+           ||!strcmp(url,"https://gql.twitch.tv/gql");
+    /* Custom headers and POSTs stay on fixed first-party endpoints. */
+    if((headers||post_body)&&!api)return -CURLE_BAD_FUNCTION_ARGUMENT;
+    if((headers||post_body||strchr(url,'?'))&&curl_easy_setopt(c,CURLOPT_FOLLOWLOCATION,0L)!=CURLE_OK)
+        return -CURLE_FAILED_INIT;
     curl_easy_setopt(c, CURLOPT_URL, url);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, out);
     curl_easy_setopt(c, CURLOPT_XFERINFODATA, (void *)abort_flag);
@@ -109,6 +128,7 @@ int http_request(CURL *c, const char *url, const char *post_body,
     } else if (ms > 4000) {
         LOGW("%s %s lenta: %llu ms, %u bytes", m, log_url(url, u, sizeof(u)), ms, (unsigned)out->size);
     }
+    if(res!=CURLE_OK){buf_reset(out);if(out->data)out->data[0]=0;}
     return res == CURLE_OK ? 0 : -(int)res;
 }
 

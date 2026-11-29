@@ -670,12 +670,12 @@ int twitch_gql(const char *body, const char *oauth, buf_t *resp,
         snprintf(auth, sizeof(auth), "Authorization: OAuth %s", oauth);
         hdr = curl_slist_append(hdr, auth);
     }
-    int net=http_request(c,"https://gql.twitch.tv/gql",body,hdr,resp,&status,abort_flag);
+    int net=http_verified_read(c,CURLE_OK,"https://gql.twitch.tv/gql",body,hdr,oauth,1,resp,&status,abort_flag);
     if(net==-(int)CURLE_COULDNT_RESOLVE_HOST||net==-(int)CURLE_COULDNT_CONNECT||
        net==-(int)CURLE_OPERATION_TIMEDOUT||net==-(int)CURLE_RECV_ERROR||
        net==-(int)CURLE_SEND_ERROR){
         if(!(abort_flag&&*abort_flag))
-            net=http_request(c,"https://gql.twitch.tv/gql",body,hdr,resp,&status,abort_flag);
+            net=http_verified_read(c,CURLE_OK,"https://gql.twitch.tv/gql",body,hdr,oauth,1,resp,&status,abort_flag);
     }
     if(net<0)
         snprintf(err,errlen,"%s (curl %d)",vt_msg("Error de red al contactar con Twitch"),-net);
@@ -1028,7 +1028,7 @@ static int get_variants_profile(const char *channel,const char *oauth,const char
              login, rand() % 1000000, sig, etoken ? etoken : "");
     curl_free(etoken);
 
-    if (http_request(c, url, NULL, NULL, &resp, &status, abort_flag) < 0) {
+    if (http_media_get(c, CURLE_OK, url, &resp, &status, abort_flag) < 0) {
         snprintf(err, errlen, vt_msg("Error de red al contactar usher.ttvnw.net"));
         goto out;
     }
@@ -1472,7 +1472,7 @@ int twitch_find_clean_variant(const char *channel,const char *oauth,const char *
                (fps>0&&v->fps>0&&(v->fps-fps>1.0f||fps-v->fps>1.0f))||
                strncmp(v->url,"https://",8)||!strcmp(v->url,current))continue;
             long status=0;
-            if(http_request(c,v->url,NULL,NULL,&pl,&status,abort_flag)==0&&status==200&&
+            if(http_media_get(c,CURLE_OK,v->url,&pl,&status,abort_flag)==0&&status==200&&
                m3u8_parse_media((const char *)pl.data,v->url,&media)==0&&
                !media.ended&&media.count>=2&&
                !media.seg[media.count-1].is_ad&&!media.seg[media.count-2].is_ad){

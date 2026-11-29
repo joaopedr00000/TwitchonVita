@@ -1,7 +1,7 @@
 name: VitaTwitch — 19 languages, touch and chat SEND experimental checks
 on:
   push:
-    branches: ['features/i18n19-touch-select-chat-send', 'visual/twitch-classic', 'features/channel-profile']
+    branches: ['features/i18n19-touch-select-chat-send', 'visual/twitch-classic', 'features/channel-profile', 'security/privacy-hardening']
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,6 +14,12 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+      - name: Reject insecure TLS options and test buffer bounds
+        run: |
+          set -euo pipefail
+          python3 tests/security_source_test.py
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc tests/buf_security_test.c -o /tmp/vt-buf-security
+          /tmp/vt-buf-security
       - name: 19 locale catalogs + multilingual keyboard conversion
         run: |
           set -euo pipefail
