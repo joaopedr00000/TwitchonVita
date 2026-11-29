@@ -50,9 +50,10 @@ int _newlib_heap_size_user = 96 * 1024 * 1024;
 #define AUTO_AUTH_FILE DATA_DIR "/auth.session"
 #define LEGACY_AUTH_FILE DATA_DIR "/auth.txt"
 #define SETTINGS_FILE DATA_DIR "/settings.txt"
-#define LOG_FILE      DATA_DIR "/log.txt"
-#define LOG_PREV_FILE DATA_DIR "/log_prev.txt"
-#define APP_VERSION   "1.34-security-tls-diag01"
+#define LOG_FILE      DATA_DIR "/log-tls-diag02.txt"
+#define LOG_PREV_FILE DATA_DIR "/log-tls-diag02-prev.txt"
+#define DIAG_EXPORT_FILE DATA_DIR "/diagnostics-tls-diag02.txt"
+#define APP_VERSION   "1.34-security-tls-diag02"
 
 #define MAX_ITEMS 100
 
@@ -1860,17 +1861,19 @@ static void privacy_services(void){
         g_external^=1u<<n;net_policy_set_services(g_external);img_clear();settings_save();
     }
 }
+static void diagnostic_marker(void){if(!g_private)LOGW("startup: TwitchonVita 1.34-security-tls-diag02");}
 static void privacy_logs(void){
     const char *labels[]={privacy_text("Modo diagnóstico","Modo diagnóstico","Diagnostic mode"),privacy_text("Ver fim do log","Ver final del registro","View log tail"),privacy_text("Exportar localmente","Exportar localmente","Export locally"),privacy_text("Apagar logs","Eliminar registros","Delete logs"),vt_tr(VT_I_BACK)};
     for(;;){
         const char *values[]={vt_tr(g_log_diagnostic?VT_I_ON:VT_I_OFF),NULL,NULL,NULL,NULL};
-        int n=privacy_choice("Logs",labels,values,5);
+        int n=privacy_choice("Logs - TLS diag02",labels,values,5);
         if(n<0||n==4)return;
-        if(n==0){g_log_diagnostic=!g_log_diagnostic;log_set_diagnostic(g_log_diagnostic);settings_save();}
+        if(n==0){g_log_diagnostic=!g_log_diagnostic;log_set_diagnostic(g_log_diagnostic);settings_save();if(g_log_diagnostic&&!g_private)diagnostic_marker();}
+        if(n==1&&!log_is_open()){modal_message(APP_VERSION,privacy_text("Falha ao abrir log-tls-diag02.txt","No se pudo abrir log-tls-diag02.txt","Cannot open log-tls-diag02.txt"));continue;}
         if(n==1){char tail[200];if(log_tail(tail,sizeof(tail))<0||!tail[0])snprintf(tail,sizeof(tail),"%s",privacy_text("Sem registros","Sin registros","No log entries"));modal_message("Logs",tail);}
         if(n==2&&g_private){toast(privacy_text("Exportação desativada no modo privado","Exportación desactivada en modo privado","Export disabled in private mode"));}
-        if(n==2&&!g_private){int rc=log_export(DATA_DIR "/diagnostics.txt");modal_message("Logs",rc==0?DATA_DIR "/diagnostics.txt":privacy_text("Falha ao exportar","Error de exportación","Export failed"));}
-        if(n==3&&privacy_confirm(privacy_text("Apagar todos os logs?","¿Eliminar los registros?","Delete logs?"))){log_clear();sceIoRemove(DATA_DIR "/diagnostics.txt");sceIoRemove(DATA_DIR "/diagnostics.txt.tmp");}
+        if(n==2&&!g_private){if(!log_is_open()){modal_message(APP_VERSION,privacy_text("Falha ao abrir o log atual","No se pudo abrir el registro actual","Cannot open current log"));continue;}diagnostic_marker();int rc=log_export(DIAG_EXPORT_FILE);modal_message(APP_VERSION,rc==0?DIAG_EXPORT_FILE:privacy_text("Falha ao exportar","Error de exportación","Export failed"));}
+        if(n==3&&privacy_confirm(privacy_text("Apagar todos os logs?","¿Eliminar los registros?","Delete logs?"))){int rc=log_clear();sceIoRemove(DATA_DIR "/log.txt");sceIoRemove(DATA_DIR "/log_prev.txt");sceIoRemove(DATA_DIR "/diagnostics.txt");sceIoRemove(DATA_DIR "/diagnostics.txt.tmp");sceIoRemove(DIAG_EXPORT_FILE);sceIoRemove(DIAG_EXPORT_FILE ".tmp");if(rc==0)diagnostic_marker();else modal_message(APP_VERSION,privacy_text("Falha ao recriar o log","No se pudo recrear el registro","Failed to recreate log"));}
     }
 }
 static int revoke_run(void *arg,volatile int *abort_flag){return auth_revoke_access((const auth_t*)arg,abort_flag);}
@@ -1922,7 +1925,7 @@ static void privacy_session(void){
 static void privacy_toggle(void){
     g_private=!g_private;log_set_private(g_private);
     if(g_private){account_clear(0);toast(privacy_text("Modo privado: IP não oculto","Modo privado: IP visible","Private mode: IP not hidden"));}
-    else toast(privacy_text("Modo privado desativado","Modo privado desactivado","Private mode off"));
+    else {diagnostic_marker();toast(privacy_text("Modo privado desativado","Modo privado desactivado","Private mode off"));}
 }
 static void privacy_status(void){
     int state=http_tls_state();
@@ -1978,6 +1981,7 @@ static void extras_menu(void){
             int id=ids[group][sel];if(!id){sel=group;group=-1;continue;}setting_action(id);}
         frame_begin();draw_home();int ox,oy;draw_modal_box(w,h,&ox,&oy);
         ui_text_fit(x+24,y+42,w-48,C_WHITE,1.2f,group<0?vt_tr(VT_I_SETTINGS):setting_group(group));
+        if(group<0)ui_text_fit(x+24,y+h-12,w-48,C_GREY,.75f,APP_VERSION);
         for(int i=0;i<n;i++){
             int yy=y+70+i*row,id=group<0?0:ids[group][i];
             ui_round_rect(x+20,yy,w-40,row-4,5,i==sel?CLASSIC_PURPLE:C_PANEL);
@@ -2802,7 +2806,7 @@ static int category_fav_toggle(const char *id){if(g_private||!id||!*id)return -1
 static void privacy_delete_all(void){
     account_clear(1);
     for(int t=0;t<TAB_COUNT;t++){if(g_tabs[t].busy){task_cancel(&g_tabs[t].task);task_wait(&g_tabs[t].task);g_tabs[t].busy=0;}g_tabs[t].count=0;}
-    const char *paths[]={SAVED_FILE,SAVED_FILE ".tmp",SAVED_FILE ".bak",MEDIA_FILE,MEDIA_FILE ".tmp",MEDIA_FILE ".bak",CATEGORY_FAV_FILE,CATEGORY_FAV_FILE ".tmp",SETTINGS_FILE,DATA_DIR "/diagnostics.txt",DATA_DIR "/diagnostics.txt.tmp"};
+    const char *paths[]={SAVED_FILE,SAVED_FILE ".tmp",SAVED_FILE ".bak",MEDIA_FILE,MEDIA_FILE ".tmp",MEDIA_FILE ".bak",CATEGORY_FAV_FILE,CATEGORY_FAV_FILE ".tmp",SETTINGS_FILE,DATA_DIR "/diagnostics.txt",DATA_DIR "/diagnostics.txt.tmp",DATA_DIR "/log.txt",DATA_DIR "/log_prev.txt",DIAG_EXPORT_FILE,DIAG_EXPORT_FILE ".tmp"};
     for(unsigned i=0;i<sizeof(paths)/sizeof(paths[0]);i++)sceIoRemove(paths[i]);
     saved_n=local_live_n=media_saved_n=category_fav_n=0;media_loaded=1;
     secure_storage_wipe(saved_channels,sizeof(saved_channels));secure_storage_wipe(saved_work,sizeof(saved_work));secure_storage_wipe(local_live,sizeof(local_live));secure_storage_wipe(media_saved,sizeof(media_saved));secure_storage_wipe(category_favs,sizeof(category_favs));
@@ -2989,6 +2993,8 @@ int main(void)
     init_system();
     settings_load();saved_load();
     net_policy_set_services(g_external);log_set_diagnostic(g_log_diagnostic);log_set_private(g_private);if(g_private)g_remember=0;
+    diagnostic_marker();
+    if(!g_private&&!log_is_open())toast(privacy_text("Não foi possível abrir o novo log","No se pudo abrir el nuevo registro","Could not open new log"));
     for (int t = 0; t < TAB_COUNT; t++)
         g_tabs[t].sel = t == TAB_SEARCH ? -1 : 0;
 

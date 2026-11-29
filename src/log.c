@@ -46,7 +46,10 @@ void log_open(const char *path, const char *prev_path)
     g_f = fopen(path, "w");
     g_written = 0;
     g_full = 0;
+    g_last_flush=0;
 }
+
+int log_is_open(void){LOCK();int ok=g_f!=NULL&&!ferror(g_f);UNLOCK();return ok;}
 
 void log_close(void)
 {

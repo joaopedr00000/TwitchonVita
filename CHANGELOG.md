@@ -32,3 +32,5 @@
 - Use native Vita TCP sockets for the primary encrypted IRC path (no cURL allocation during native TCP connection); retain verified OpenSSL handshake and bounded connect timeout, log native failures and retain cURL fallback. Host tests cover shared TLS logic, not the native Vita socket API.
 
 - Hardware logs show curl 27 before playback and IRC errors 27/35. Seed OpenSSL from the Vita kernel CSPRNG before initialization and connection attempts, keep verified TLS fail-closed, and log numeric native HTTPS/TLS stages and OpenSSL error codes without secret-bearing strings. Native HTTPS stages 0=module, 1=SSL init, 2=HTTP init, 3=verify, 4=template, 5=connection, 6=send, 7=read. IRC stages 1=RNG, 2=TCP, 3=SSL_CTX, 4=CA, 5=SSL object, 6=BIO, 7=handshake. The entropy hypothesis requires hardware confirmation.
+
+- Give the diagnostic build a unique VPK filename, SHA manifest, visible Settings version and new log-tls-diag02.txt / diagnostics-tls-diag02.txt paths. Log a fixed build marker when private mode is off, expose log-open failures and remove old logs only on explicit deletion. No TLS transport change in this revision.

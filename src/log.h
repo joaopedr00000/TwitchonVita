@@ -13,6 +13,7 @@ int log_export(const char *path);
 
 void log_open(const char *path, const char *prev_path);
 void log_close(void);
+int log_is_open(void);
 void log_write(char level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 /* copies url without its query string ("?sig=...&token=..." can hold secrets) */
