@@ -20,6 +20,7 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -O2 -std=gnu11")
 add_executable(${PROJECT_NAME}
   src/main.c
   src/http.c
+  src/net_policy.c
   src/tls_trust.c
   src/twitch.c
   src/m3u8.c

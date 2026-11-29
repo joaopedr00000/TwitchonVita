@@ -1,6 +1,8 @@
 #include "http.h"
 #include "log.h"
 #include "tls_trust.h"
+#include "net_policy.h"
+#include <openssl/crypto.h>
 
 #include <string.h>
 #include <stdio.h>
@@ -11,6 +13,9 @@
 #include "twitch.h"
 #include <psp2/kernel/processmgr.h>
 
+static int tls_state;
+static int native_preferred;
+int http_tls_state(void){return __atomic_load_n(&tls_state,__ATOMIC_RELAXED);}
 int http_global_init(void)
 {
     return curl_global_init(CURL_GLOBAL_ALL) == CURLE_OK ? 0 : -1;
@@ -46,7 +51,7 @@ CURL *http_new(void)
     if (!c)
         return NULL;
     curl_easy_setopt(c, CURLOPT_USERAGENT, VT_USER_AGENT);
-    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
@@ -89,72 +94,70 @@ int http_request(CURL *c, const char *url, const char *post_body,
         out->data[0] = 0;
     *status = 0;
 
-    if(!c||!url||strncmp(url,"https://",8)||strpbrk(url,"\r\n\\")||strlen(url)>16383)
-        return -CURLE_BAD_FUNCTION_ARGUMENT;
+    if(!c||!net_policy_allows(url))return -CURLE_BAD_FUNCTION_ARGUMENT;
     int api=!strncmp(url,"https://api.twitch.tv/helix/",sizeof("https://api.twitch.tv/helix/")-1)
            ||!strcmp(url,"https://gql.twitch.tv/gql");
-    /* Custom headers and POSTs stay on fixed first-party endpoints. */
     if((headers||post_body)&&!api)return -CURLE_BAD_FUNCTION_ARGUMENT;
-    if((headers||post_body||strchr(url,'?'))&&curl_easy_setopt(c,CURLOPT_FOLLOWLOCATION,0L)!=CURLE_OK)
-        return -CURLE_FAILED_INIT;
-    curl_easy_setopt(c, CURLOPT_URL, url);
-    curl_easy_setopt(c, CURLOPT_WRITEDATA, out);
-    curl_easy_setopt(c, CURLOPT_XFERINFODATA, (void *)abort_flag);
-    curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
-    if (post_body) {
-        curl_easy_setopt(c, CURLOPT_POST, 1L);
-        curl_easy_setopt(c, CURLOPT_POSTFIELDS, post_body);
-        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)strlen(post_body));
-    } else {
-        curl_easy_setopt(c, CURLOPT_HTTPGET, 1L);
+    int may_redirect=!headers&&!post_body&&!strchr(url,'?');
+    CURLcode res=CURLE_OK;
+    unsigned long long t0=sceKernelGetProcessTimeWide();
+#define REQUEST_OPT(k,v) do{res=curl_easy_setopt(c,k,v);if(res!=CURLE_OK)goto finish;}while(0)
+    REQUEST_OPT(CURLOPT_FOLLOWLOCATION,0L);
+    REQUEST_OPT(CURLOPT_URL,url);
+    REQUEST_OPT(CURLOPT_WRITEDATA,out);
+    REQUEST_OPT(CURLOPT_XFERINFODATA,(void*)abort_flag);
+    REQUEST_OPT(CURLOPT_HTTPHEADER,headers);
+    if(post_body){
+        REQUEST_OPT(CURLOPT_POST,1L);
+        REQUEST_OPT(CURLOPT_POSTFIELDS,post_body);
+        REQUEST_OPT(CURLOPT_POSTFIELDSIZE,(long)strlen(post_body));
+    }else{REQUEST_OPT(CURLOPT_HTTPGET,1L);}
+    for(unsigned hop=0;;hop++){
+        res=curl_easy_perform(c);
+        curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,status);
+        if(res!=CURLE_OK||!may_redirect||(*status!=301&&*status!=302&&*status!=303&&*status!=307&&*status!=308))break;
+        char *next=NULL;
+        if(hop>=4){res=CURLE_TOO_MANY_REDIRECTS;break;}
+        if(curl_easy_getinfo(c,CURLINFO_REDIRECT_URL,&next)!=CURLE_OK||!net_policy_allows(next)){
+            res=CURLE_BAD_FUNCTION_ARGUMENT;break;
+        }
+        may_redirect=!strchr(next,'?');
+        REQUEST_OPT(CURLOPT_URL,next);
+        buf_reset(out);if(out->data)out->data[0]=0;*status=0;
     }
-
-    unsigned long long t0 = sceKernelGetProcessTimeWide();
-    CURLcode res = curl_easy_perform(c);
-    unsigned long long ms = (sceKernelGetProcessTimeWide() - t0) / 1000ULL;
-    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, status);
-    curl_easy_setopt(c, CURLOPT_HTTPHEADER, NULL);
-    if (!out->data)
-        buf_append(out, "", 0);
-
-    char u[160];
-    const char *m = post_body ? "POST" : "GET";
-    if (res != CURLE_OK) {
-        if (!(abort_flag && *abort_flag)) /* user cancels are not errors */
-            LOGE("%s %s -> curl %d (%s) tras %llu ms", m, log_url(url, u, sizeof(u)), (int)res,
-                 curl_easy_strerror(res), ms);
-    } else if (*status >= 400 && !(out->data && strstr((const char *)out->data, "authorization_pending"))) {
-        LOGE("%s %s -> HTTP %ld (%llu ms)", m, log_url(url, u, sizeof(u)), *status, ms);
-    } else if (ms > 4000) {
-        LOGW("%s %s lenta: %llu ms, %u bytes", m, log_url(url, u, sizeof(u)), ms, (unsigned)out->size);
-    }
-    if(res!=CURLE_OK){buf_reset(out);if(out->data)out->data[0]=0;}
-    return res == CURLE_OK ? 0 : -(int)res;
+finish:
+#undef REQUEST_OPT
+    curl_easy_setopt(c,CURLOPT_HTTPHEADER,NULL);
+    curl_easy_setopt(c,CURLOPT_POSTFIELDS,NULL);
+    curl_easy_setopt(c,CURLOPT_HTTPGET,1L);
+    unsigned long long ms=(sceKernelGetProcessTimeWide()-t0)/1000ULL;
+    if(!out->data)buf_append(out,"",0);
+    if(res==CURLE_OK&&*status)__atomic_store_n(&tls_state,1,__ATOMIC_RELAXED);
+    else if(res!=CURLE_OK&&!(abort_flag&&*abort_flag))__atomic_store_n(&tls_state,-1,__ATOMIC_RELAXED);
+    if(res!=CURLE_OK){
+        if(!(abort_flag&&*abort_flag))LOGE("HTTPS curl=%d HTTP=%ld elapsed=%llu ms",(int)res,*status,ms);
+        if(res==CURLE_PEER_FAILED_VERIFICATION)LOGW("TLS certificate rejected: check console date/time and CA trust");
+        if(res==CURLE_SSL_CACERT_BADFILE)LOGW("TLS CA store unavailable (77)");
+        buf_reset(out);if(out->data)out->data[0]=0;
+    }else if(*status>=400&&!(out->data&&strstr((const char*)out->data,"authorization_pending"))){
+        LOGE("HTTPS HTTP=%ld elapsed=%llu ms",*status,ms);
+    }else if(ms>4000)LOGW("HTTPS slow elapsed=%llu ms bytes=%u",ms,(unsigned)out->size);
+    return res==CURLE_OK?0:-(int)res;
 }
 
 static pthread_mutex_t native_lock=PTHREAD_MUTEX_INITIALIZER;
 void http_native_lock(void){pthread_mutex_lock(&native_lock);}
 void http_native_unlock(void){pthread_mutex_unlock(&native_lock);}
 #define VT_NATIVE_VERIFY (SCE_HTTPS_FLAG_SERVER_VERIFY | SCE_HTTPS_FLAG_CN_CHECK | SCE_HTTPS_FLAG_NOT_AFTER_CHECK | SCE_HTTPS_FLAG_NOT_BEFORE_CHECK | SCE_HTTPS_FLAG_KNOWN_CA_CHECK)
-static int native_request(const char *url,const char *body,const char *oauth,int gql,int mode,const char *range,unsigned long long *total,buf_t *out,long *status,volatile int *abort_flag){
+static int native_request(const char *url,const char *body,const char *oauth,int gql,int mode,const char *range,unsigned long long *total,size_t max_bytes,buf_t *out,long *status,volatile int *abort_flag){
+    *status=0;buf_reset(out);if(out->data)out->data[0]=0;
+    if(!net_policy_allows(url))return -CURLE_BAD_FUNCTION_ARGUMENT;
     /* API credentials are restricted to fixed hosts. CDN requests are anonymous. */
     int api=!strncmp(url,"https://api.twitch.tv/helix/",sizeof("https://api.twitch.tv/helix/")-1)||!strcmp(url,"https://gql.twitch.tv/gql");
-    int identity=!strcmp(url,"https://id.twitch.tv/oauth2/validate")||!strcmp(url,"https://id.twitch.tv/oauth2/token")||!strcmp(url,"https://id.twitch.tv/oauth2/device");
+    int identity=!strcmp(url,"https://id.twitch.tv/oauth2/validate")||!strcmp(url,"https://id.twitch.tv/oauth2/token")||!strcmp(url,"https://id.twitch.tv/oauth2/device")||!strcmp(url,"https://id.twitch.tv/oauth2/revoke");
     if(mode==1&&(!body||*body||!oauth||!( !strncmp(url,"https://api.twitch.tv/helix/clips?",sizeof("https://api.twitch.tv/helix/clips?")-1)||!strncmp(url,"https://api.twitch.tv/helix/videos/clips?",sizeof("https://api.twitch.tv/helix/videos/clips?")-1))))return -CURLE_BAD_FUNCTION_ARGUMENT;
     if(mode==2&&!identity)return -CURLE_BAD_FUNCTION_ARGUMENT;
-    if(!api&&!identity){
-        if(oauth||body||gql||strncmp(url,"https://",8)||strpbrk(url,"\r\n\\")||strlen(url)>16383)return -CURLE_BAD_FUNCTION_ARGUMENT;
-        const char *host=url+8,*end=strchr(host,'/');
-        if(!end||end==host)return -CURLE_BAD_FUNCTION_ARGUMENT;
-        size_t n=(size_t)(end-host);
-        const char *suffixes[]={".ttvnw.net",".twitchcdn.net",".cloudfront.net",".twitch.tv"};
-        int valid=0;
-        for(unsigned i=0;i<sizeof(suffixes)/sizeof(suffixes[0]);i++){
-            size_t k=strlen(suffixes[i]);if(n>k&&!strncmp(end-k,suffixes[i],k))valid=1;
-        }
-        for(const char *p=host;p<end;p++)if(!((*p>='a'&&*p<='z')||(*p>='0'&&*p<='9')||*p=='.'||*p=='-'))valid=0;
-        if(!valid)return -CURLE_BAD_FUNCTION_ARGUMENT;
-    }
+    if(!api&&!identity&&(oauth||body||gql))return -CURLE_BAD_FUNCTION_ARGUMENT;
     if(oauth&&(strlen(oauth)>100||strpbrk(oauth,"\r\n")))return -CURLE_BAD_FUNCTION_ARGUMENT;
     if(body&&!mode&&(!gql||strstr(body,"mutation")))return -CURLE_BAD_FUNCTION_ARGUMENT;
     if(identity&&mode!=2)return -CURLE_BAD_FUNCTION_ARGUMENT;
@@ -183,6 +186,7 @@ static int native_request(const char *url,const char *body,const char *oauth,int
     stage="send";if(abort_flag&&*abort_flag){rc=-1;goto done;}NATIVE(sceHttpSendRequest(req,body,body?(unsigned)strlen(body):0));
     NATIVE(sceHttpGetStatusCode(req,&code));*status=code;
     size_t limit=(api||identity)?2u*1024u*1024u:16u*1024u*1024u;
+    if(max_bytes&&max_bytes<limit)limit=max_bytes;
     if(range){
         char *headers=NULL;unsigned int hn=0,vn=0;const char *value=NULL;
         unsigned long long start=0,end=0,full=0,want=0,last=0;char tail[128];
@@ -202,33 +206,35 @@ static int native_request(const char *url,const char *body,const char *oauth,int
     }rc=-1;
 done:
     if(rc<0){int se=0;unsigned detail=0;if(req>=0)sceHttpsGetSslError(req,&se,&detail);
-        LOGW("media native HTTPS: stage=%s rc=%08X ssl=%08X detail=%08X",stage,(unsigned)rc,(unsigned)se,detail);}
-    else LOGI("media native HTTPS: HTTP %ld bytes=%u",*status,(unsigned)out->size);
+        LOGW("native HTTPS: rc=%08X ssl=%08X detail=%08X",(unsigned)rc,(unsigned)se,detail);
+        if(!(abort_flag&&*abort_flag))__atomic_store_n(&tls_state,-2,__ATOMIC_RELAXED);
+        buf_reset(out);if(out->data)out->data[0]=0;}
+    else {LOGI("native HTTPS: HTTP %ld bytes=%u",*status,(unsigned)out->size);if(*status)__atomic_store_n(&tls_state,2,__ATOMIC_RELAXED);}
+    (void)stage;
     if(req>=0)sceHttpDeleteRequest(req);if(conn>=0)sceHttpDeleteConnection(conn);if(tpl>=0)sceHttpDeleteTemplate(tpl);
-    if(http)sceHttpTerm();if(ssl)sceSslTerm();memset(auth,0,sizeof(auth));http_native_unlock();
+    if(http)sceHttpTerm();if(ssl)sceSslTerm();OPENSSL_cleanse(auth,sizeof(auth));OPENSSL_cleanse(chunk,sizeof(chunk));http_native_unlock();
     if(!out->data)buf_append(out,"",0);
 #undef NATIVE
     return rc<0?-CURLE_SSL_CONNECT_ERROR:0;
 }
 
 int http_native_read(const char *url,const char *body,const char *oauth,int gql,buf_t *out,long *status,volatile int *abort_flag){
-    return native_request(url,body,oauth,gql,0,NULL,NULL,out,status,abort_flag);
+    return native_request(url,body,oauth,gql,0,NULL,NULL,0,out,status,abort_flag);
 }
 int http_native_clip_post(const char *url,const char *oauth,buf_t *out,long *status,volatile int *abort_flag){
-    return native_request(url,"",oauth,0,1,NULL,NULL,out,status,abort_flag);
+    return native_request(url,"",oauth,0,1,NULL,NULL,0,out,status,abort_flag);
 }
 int http_native_identity(const char *url,const char *form,const char *oauth,buf_t *out,long *status,volatile int *abort_flag){
-    return native_request(url,form,oauth,0,2,NULL,NULL,out,status,abort_flag);
+    return native_request(url,form,oauth,0,2,NULL,NULL,0,out,status,abort_flag);
 }
 int http_native_range(const char *url,unsigned long long start,size_t count,unsigned long long *total,buf_t *out,long *status,volatile int *abort_flag){
     if(!count||count>1024u*1024u||start>64ULL*1024*1024||!total)return -CURLE_BAD_FUNCTION_ARGUMENT;
     char range[80];snprintf(range,sizeof(range),"bytes=%llu-%llu",start,start+count-1);
-    return native_request(url,NULL,NULL,0,0,range,total,out,status,abort_flag);
+    return native_request(url,NULL,NULL,0,0,range,total,0,out,status,abort_flag);
 }
 /* Prefer native verified transport after a proven CA-file incompatibility.
  * No changes to write/mutation requests; no unverified fallback. A failed
  * native read still allows a verified curl attempt. */
-static int native_preferred;
 int http_verified_read(CURL *c,int trust,const char *url,const char *body,struct curl_slist *headers,const char *oauth,int gql,buf_t *out,long *status,volatile int *abort_flag){
     *status=0;
     if(body&&(!gql||strcmp(url,"https://gql.twitch.tv/gql")||strstr(body,"mutation")))return -CURLE_BAD_FUNCTION_ARGUMENT;
@@ -250,4 +256,23 @@ int http_verified_read(CURL *c,int trust,const char *url,const char *body,struct
 }
 int http_media_get(CURL *c,int trust,const char *url,buf_t *out,long *status,volatile int *abort_flag){
     return http_verified_read(c,trust,url,NULL,NULL,NULL,0,out,status,abort_flag);
+}
+
+int http_public_get(CURL *c,const char *url,buf_t *out,long *status,volatile int *abort_flag,size_t limit){
+    *status=0;
+    if(!limit||limit>16u*1024u*1024u||!net_policy_allows(url))return -CURLE_BAD_FUNCTION_ARGUMENT;
+    if(abort_flag&&*abort_flag)return -CURLE_ABORTED_BY_CALLBACK;
+    int preferred=__atomic_load_n(&native_preferred,__ATOMIC_RELAXED);
+    int rc;
+    if(preferred){
+        rc=native_request(url,NULL,NULL,0,0,NULL,NULL,limit,out,status,abort_flag);
+        if(!rc||(abort_flag&&*abort_flag))return rc;
+    }
+    rc=http_request(c,url,NULL,NULL,out,status,abort_flag);
+    if(!preferred&&rc==-CURLE_SSL_CACERT_BADFILE&&!*status&&!(abort_flag&&*abort_flag)){
+        rc=native_request(url,NULL,NULL,0,0,NULL,NULL,limit,out,status,abort_flag);
+        if(!rc)__atomic_store_n(&native_preferred,1,__ATOMIC_RELAXED);
+    }
+    if(!rc&&out->size>limit){buf_reset(out);if(out->data)out->data[0]=0;return -CURLE_WRITE_ERROR;}
+    return rc;
 }

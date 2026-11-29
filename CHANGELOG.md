@@ -6,3 +6,5 @@
 - Redact string arguments in diagnostics and guard buffer arithmetic.
 - Add source checks and host buffer tests; build experimental artifacts only.
 - Add password-protected AES-256-GCM vault, legacy migration with authenticated readback, temporary sessions by default and basic security/privacy settings. Hardware compatibility and automatic locking remain pending.
+
+- Add HTTPS domain allowlist, bounded image/emote fallback, validated redirects, last HTTP transport status, access-token revocation API and minimized legacy chat scopes.

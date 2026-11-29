@@ -20,6 +20,11 @@ jobs:
           python3 tests/security_source_test.py
           gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc tests/buf_security_test.c -o /tmp/vt-buf-security
           /tmp/vt-buf-security
+      - name: Test HTTPS domain allowlist and third-party switches
+        run: |
+          set -euo pipefail
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc tests/net_policy_test.c src/net_policy.c -o /tmp/vt-net-policy-test
+          /tmp/vt-net-policy-test
       - name: Encrypted credential vault tests
         run: |
           set -euo pipefail

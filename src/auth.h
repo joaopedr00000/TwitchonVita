@@ -8,7 +8,7 @@
  * Vita polls until the token is issued. No password is ever typed on the
  * console. */
 
-#define AUTH_SCOPES "user:read:follows chat:read chat:edit user:write:chat clips:edit channel:manage:clips editor:manage:clips"
+#define AUTH_SCOPES "user:read:follows user:write:chat clips:edit channel:manage:clips editor:manage:clips"
 
 typedef struct {
     char access[64];
@@ -40,6 +40,7 @@ int auth_load(auth_t *a, const char *path);
 int auth_save(const auth_t *a, const char *path);
 
 #ifndef VT_NO_NET
+int auth_revoke_access(const auth_t *a,volatile int *abort_flag);
 int auth_device_start(auth_device_t *d, char *err, size_t errlen, volatile int *abort_flag);
 int auth_device_poll(const auth_device_t *d, auth_t *a, char *err, size_t errlen,
                      volatile int *abort_flag);

@@ -710,13 +710,13 @@ static void load_7tv(const char *room_id)
     if (!c)
         return;
     set_status(vt_msg("Cargando emotes de 7TV..."));
-    if (http_request(c, "https://7tv.io/v3/emote-sets/global", NULL, NULL, &b, &status, &C.stop) == 0 && status == 200) {
+    if (http_public_get(c, "https://7tv.io/v3/emote-sets/global", &b, &status, &C.stop,4u*1024u*1024u) == 0 && status == 200) {
         int n = chat_load_7tv((const char *)b.data);
         if (n > 0) total += n;
         LOGI("chat: 7TV globales %d", n);
     }
     snprintf(url, sizeof(url), "https://7tv.io/v3/users/twitch/%s", room_id);
-    if (!C.stop && http_request(c, url, NULL, NULL, &b, &status, &C.stop) == 0) {
+    if (!C.stop && http_public_get(c,url,&b,&status,&C.stop,4u*1024u*1024u) == 0) {
         if (status == 200) {
             chan = chat_load_7tv((const char *)b.data);
             if (chan > 0) total += chan;
@@ -744,7 +744,7 @@ static void load_extra_emotes(const char *room_id)
     const char *urls[]={"https://api.betterttv.net/3/cached/emotes/global","https://api.frankerfacez.com/v1/set/global",bttv,ffz};
     buf_t b={0};long status=0;
     for(int i=0;i<4&&!C.stop;i++){
-        if(http_request(c,urls[i],NULL,NULL,&b,&status,&C.stop)==0&&status==200&&b.data){
+        if(http_public_get(c,urls[i],&b,&status,&C.stop,4u*1024u*1024u)==0&&status==200&&b.data){
             int n=i%2?chat_load_ffz((const char*)b.data):chat_load_bttv((const char*)b.data);
             LOGI("chat: %s static emotes %d",i%2?"FFZ":"BTTV",n);
         }

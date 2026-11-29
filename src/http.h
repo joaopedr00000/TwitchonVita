@@ -10,6 +10,9 @@
 
 int http_global_init(void);
 void http_global_term(void);
+/* Last observed HTTP transport: 0 none, 1 curl, 2 native, negative failure. */
+int http_tls_state(void);
+int http_public_get(CURL *c,const char *url,buf_t *out,long *status,volatile int *abort_flag,size_t limit);
 
 /* One handle per thread; reusing it keeps connections alive between requests. */
 CURL *http_new(void);

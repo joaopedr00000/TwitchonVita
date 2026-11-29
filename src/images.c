@@ -74,7 +74,7 @@ static void *worker(void *unused){
         pthread_mutex_unlock(&g_lock);
         if(pick<0){sceKernelDelayThread(30000);continue;}
         buf_t tmp={0};long status=0;
-        int ok=http_request(c,url,NULL,NULL,&tmp,&status,&g_stop)==0&&status==200&&tmp.size>=8;
+        int ok=http_public_get(c,url,&tmp,&status,&g_stop,VT_IMAGE_INPUT_MAX)==0&&status==200&&tmp.size>=8;
         pthread_mutex_lock(&g_lock);
         image_t *im=&g_img[pick];
         if(im->state==IMG_LOADING&&im->serial==serial&&!g_clear_pending){

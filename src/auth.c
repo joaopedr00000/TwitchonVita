@@ -23,14 +23,13 @@ int auth_parse_device(const char *json, auth_device_t *d, char *err, size_t errl
     int ret = -1;
 
     memset(d, 0, sizeof(*d));
-    if (dc && uc) {
+    if (dc&&*dc&&uc&&*uc&&strlen(dc)<sizeof(d->device_code)&&strlen(uc)<sizeof(d->user_code)) {
         copy_str(d->device_code, sizeof(d->device_code), dc);
         copy_str(d->user_code, sizeof(d->user_code), uc);
-        copy_str(d->uri, sizeof(d->uri), json_str(r, "verification_uri", "https://www.twitch.tv/activate"));
-        d->interval = (int)json_num(r, "interval", 5);
-        d->expires_in = (int)json_num(r, "expires_in", 1800);
-        if (d->interval < 1)
-            d->interval = 5;
+        copy_str(d->uri,sizeof(d->uri),"https://www.twitch.tv/activate");
+        double interval=json_num(r,"interval",5),expiry=json_num(r,"expires_in",1800);
+        d->interval=interval>=1&&interval<=300?(int)interval:5;
+        d->expires_in=expiry>=1&&expiry<=3600?(int)expiry:1800;
         ret = 0;
     } else {
         snprintf(err, errlen, vt_msg("Twitch rechazo el inicio de sesion: %s"),
@@ -131,7 +130,7 @@ int auth_device_start(auth_device_t *d, char *err, size_t errlen, volatile int *
     long status = 0;
     int ret;
     char form[512];
-    snprintf(form, sizeof(form), "client_id=%s&scopes=user%%3Aread%%3Afollows%%20chat%%3Aread%%20chat%%3Aedit%%20user%%3Awrite%%3Achat%%20clips%%3Aedit%%20channel%%3Amanage%%3Aclips%%20editor%%3Amanage%%3Aclips",
+    snprintf(form, sizeof(form), "client_id=%s&scopes=user%%3Aread%%3Afollows%%20user%%3Awrite%%3Achat%%20clips%%3Aedit%%20channel%%3Amanage%%3Aclips%%20editor%%3Amanage%%3Aclips",
              TWITCH_CLIENT_ID);
     if (post_form("https://id.twitch.tv/oauth2/device", form, &resp, &status, abort_flag) < 0) {
         snprintf(err, errlen, vt_msg("Error de red al contactar id.twitch.tv"));
@@ -139,7 +138,8 @@ int auth_device_start(auth_device_t *d, char *err, size_t errlen, volatile int *
     buf_free(&resp);
         return -1;
     }
-    ret = auth_parse_device((const char *)resp.data, d, err, errlen);
+    ret = status==200?auth_parse_device((const char*)resp.data,d,err,errlen):-1;
+    if(status!=200)snprintf(err,errlen,"Twitch OAuth HTTP %ld",status);
     if(resp.data)secure_storage_wipe(resp.data,resp.cap);
     buf_free(&resp);
     return ret;
@@ -152,16 +152,24 @@ int auth_device_poll(const auth_device_t *d, auth_t *a, char *err, size_t errlen
     long status = 0;
     int ret;
     char form[768];
+    CURL *encoder=http_new();if(!encoder)return -1;
+    char *dc=curl_easy_escape(encoder,d->device_code,0);
+    if(!dc){http_free(encoder);return -1;}
     snprintf(form, sizeof(form),
-             "client_id=%s&scopes=user%%3Aread%%3Afollows%%20chat%%3Aread%%20chat%%3Aedit%%20user%%3Awrite%%3Achat%%20clips%%3Aedit%%20channel%%3Amanage%%3Aclips%%20editor%%3Amanage%%3Aclips"
+             "client_id=%s&scopes=user%%3Aread%%3Afollows%%20user%%3Awrite%%3Achat%%20clips%%3Aedit%%20channel%%3Amanage%%3Aclips%%20editor%%3Amanage%%3Aclips"
              "&device_code=%s&grant_type=urn%%3Aietf%%3Aparams%%3Aoauth%%3Agrant-type%%3Adevice_code",
-             TWITCH_CLIENT_ID, d->device_code);
+             TWITCH_CLIENT_ID,dc);
+    secure_storage_wipe(dc,strlen(dc));curl_free(dc);http_free(encoder);
     if (post_form("https://id.twitch.tv/oauth2/token", form, &resp, &status, abort_flag) < 0) {
+        secure_storage_wipe(form,sizeof(form));
         if(resp.data)secure_storage_wipe(resp.data,resp.cap);
     buf_free(&resp);
         return AUTH_PENDING; /* transient network error: keep polling */
     }
-    ret = auth_parse_token((const char *)resp.data, a, err, errlen);
+    auth_t parsed=*a;
+    ret=auth_parse_token((const char*)resp.data,&parsed,err,errlen);
+    if(ret==AUTH_OK){if(status==200)*a=parsed;else ret=-1;}
+    secure_storage_wipe(&parsed,sizeof(parsed));
     secure_storage_wipe(form,sizeof(form));
     if(resp.data)secure_storage_wipe(resp.data,resp.cap);
     buf_free(&resp);
@@ -199,6 +207,7 @@ static int refresh(auth_t *a, char *err, size_t errlen, volatile int *abort_flag
         return -1;
     }
     rt = curl_easy_escape(c, a->refresh, 0);
+    if(!rt){http_free(c);return -1;}
     snprintf(form, sizeof(form), "client_id=%s&grant_type=refresh_token&refresh_token=%s",
              TWITCH_CLIENT_ID, rt ? rt : "");
     if(rt)secure_storage_wipe(rt,strlen(rt));
@@ -212,6 +221,19 @@ static int refresh(auth_t *a, char *err, size_t errlen, volatile int *abort_flag
     if(resp.data)secure_storage_wipe(resp.data,resp.cap);
     buf_free(&resp);
     return ret;
+}
+
+int auth_revoke_access(const auth_t *a,volatile int *abort_flag){
+    if(!a||!a->access[0])return -1;
+    CURL *c=http_new();if(!c)return -1;
+    char *token=curl_easy_escape(c,a->access,0);if(!token){http_free(c);return -1;}
+    char form[512];int n=snprintf(form,sizeof(form),"client_id=%s&token=%s",TWITCH_CLIENT_ID,token);
+    secure_storage_wipe(token,strlen(token));curl_free(token);http_free(c);
+    if(n<0||n>=(int)sizeof(form)){secure_storage_wipe(form,sizeof(form));return -1;}
+    buf_t b={0};long status=0;
+    int rc=post_form("https://id.twitch.tv/oauth2/revoke",form,&b,&status,abort_flag);
+    secure_storage_wipe(form,sizeof(form));if(b.data)secure_storage_wipe(b.data,b.cap);buf_free(&b);
+    return !rc&&status==200?0:-1;
 }
 
 static void fetch_profile(auth_t *a, volatile int *abort_flag)
