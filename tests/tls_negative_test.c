@@ -11,5 +11,5 @@ int main(int argc,char **argv){
     curl_easy_setopt(c,CURLOPT_TIMEOUT,5L);curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,discard);
     CURLcode rc=curl_easy_perform(c);curl_easy_cleanup(c);curl_global_cleanup();
     printf("TLS case: curl=%d expected=%s\n",rc,argv[2]);
-    return rc==atoi(argv[2])?0:1;
+    return (int)rc==atoi(argv[2])?0:1;
 }
