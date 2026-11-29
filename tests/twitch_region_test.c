@@ -23,6 +23,16 @@ int main(void){
     count=twitch_parse_categories("{\"data\":[{\"id\":\"42\",\"name\":\"Test\",\"box_art_url\":\"https://static-cdn.jtvnw.net/ttv-boxart/Test-{width}x{height}.jpg\"}]}",categories,4);
     assert(count==1 && strstr(categories[0].art,"144x192"));
     assert(twitch_parse_categories("{\"error\":\"Unauthorized\"}",categories,4)<0);
-    puts("PASS Explore language filters, GQL and Helix category parsing");
+    twitch_stream_t streams[4]={0};
+    for(int i=0;i<4;i++)streams[i].live=1;
+    strcpy(streams[0].game,"Test Category");strcpy(streams[0].game_id,"42");
+    strcpy(streams[1].game,"Test Category");strcpy(streams[1].game_id,"99");
+    strcpy(streams[2].game,"Other");strcpy(streams[2].game_id,"42");
+    strcpy(streams[3].game,"test category");
+    assert(twitch_filter_category(streams,4,"42","Test Category")==3);
+    assert(!strcmp(streams[1].game_id,"42"));
+    assert(twitch_category_matches(&streams[2],"","Test Category"));
+    assert(!twitch_category_matches(&streams[1],"","Test Category"));
+    puts("PASS Explore language filters, GQL and Helix category parsing, strict category matching");
     return 0;
 }

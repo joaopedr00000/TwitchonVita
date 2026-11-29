@@ -326,7 +326,7 @@ int twitch_build_gql_body(const char *login,char *out,size_t cap)
 }
 
 #define STREAM_FIELDS \
-    "title viewersCount previewImageURL(width: 320, height: 180) game { displayName }"
+    "title viewersCount previewImageURL(width: 320, height: 180) game { id displayName }"
 #define USER_FIELDS \
     "login displayName profileImageURL(width: 70) stream { " STREAM_FIELDS " }"
 
@@ -457,6 +457,19 @@ int twitch_parse_categories(const char *json,twitch_category_t *out,int max)
     }
     json_free(root);return n;
 }
+int twitch_category_matches(const twitch_stream_t *s,const char *id,const char *name){
+    if(!s||!s->live)return 0;
+    if(id&&*id&&s->game_id[0])return !strcmp(id,s->game_id);
+    if(!name||!*name||!s->game[0])return 0;
+    const unsigned char *a=(const unsigned char*)s->game,*b=(const unsigned char*)name;
+    while(*a&&*b){if(tolower(*a)!=tolower(*b))return 0;a++;b++;}
+    return !*a&&!*b;
+}
+int twitch_filter_category(twitch_stream_t *out,int n,const char *id,const char *name){
+    if(!out||n<0)return -1;
+    int k=0;for(int i=0;i<n;i++)if(twitch_category_matches(&out[i],id,name)){if(k!=i)out[k]=out[i];k++;}
+    return k;
+}
 int twitch_parse_category_streams(const char *json,twitch_stream_t *out,int max)
 {
     if(!json||!out||max<0)return -1;
@@ -468,7 +481,7 @@ int twitch_parse_category_streams(const char *json,twitch_stream_t *out,int max)
         if(twitch_channel_url(login,url,sizeof(url))<0)continue;
         twitch_stream_t *s=&out[n++];memset(s,0,sizeof(*s));s->live=1;
         copy_str(s->login,sizeof(s->login),login);copy_str(s->display,sizeof(s->display),json_str(v,"user_name",login));
-        copy_str(s->title,sizeof(s->title),json_str(v,"title",""));copy_str(s->game,sizeof(s->game),json_str(v,"game_name",""));
+        copy_str(s->title,sizeof(s->title),json_str(v,"title",""));copy_str(s->game,sizeof(s->game),json_str(v,"game_name",""));copy_str(s->game_id,sizeof(s->game_id),json_str(v,"game_id",""));
         double count=json_num(v,"viewer_count",0);s->viewers=count>=0&&count<=2147483647.0?(int)count:0;
         category_image_url(json_str(v,"thumbnail_url",""),s->preview,sizeof(s->preview),320,180);
     }
@@ -486,6 +499,7 @@ static void fill_from_user(twitch_stream_t *s, const json_t *user, const json_t 
         s->viewers = (int)json_num(stream, "viewersCount", 0);
         copy_str(s->title, sizeof(s->title), json_str(stream, "title", ""));
         copy_str(s->game, sizeof(s->game), json_str(stream, "game.displayName", ""));
+        copy_str(s->game_id,sizeof(s->game_id),json_str(stream,"game.id",""));
         copy_str(s->preview, sizeof(s->preview), json_str(stream, "previewImageURL", ""));
     }
 }
@@ -846,41 +860,55 @@ int twitch_fetch_categories(const char *oauth,twitch_category_t *out,int max,vol
 static int fetch_category_streams(const char *query,const char *oauth,twitch_stream_t *out,int max,volatile int *abort_flag)
 {
     if(!query)return -1;
-    char id[32],language[16]="",url[192],region[16]="",slug[128]="";
+    char id[32]={0},region[16]={0},name[96]={0},language[16]={0},url[192];
     size_t k=strcspn(query,"|");
-    if(!k||k>=sizeof(id))return -1;
-    memcpy(id,query,k);id[k]=0;
-    if(!numeric_id(id))return -1;
-    if(query[k]=='|'){
-        const char *s=query+k+1;size_t r=strcspn(s,"|");
-        if(r>=sizeof(region))return -1;
-        memcpy(region,s,r);region[r]=0;
-        if(s[r]=='|')snprintf(slug,sizeof(slug),"%s",s+r+1);
-    }
+    if(k>=sizeof(id)||query[k]!='|')return -1;
+    memcpy(id,query,k);
+    if(*id&&!numeric_id(id))return -1;
+    const char *p=query+k+1;size_t r=strcspn(p,"|");
+    if(r>=sizeof(region)||p[r]!='|'||strlen(p+r+1)>=sizeof(name))return -1;
+    memcpy(region,p,r);snprintf(name,sizeof(name),"%s",p+r+1);
+    if(!*name)return -1;
     static const char *const valid[]={"PT","EN","ES","FR","DE","IT","RU","JA","KO","ZH","ID","TL","NL","PL","TR","UK","SV","AR","TH","VI","OTHER","ZH_HK"};
     for(unsigned i=0;i<sizeof(valid)/sizeof(valid[0]);i++)if(!strcmp(region,valid[i])){
         snprintf(language,sizeof(language),"%s",!strcmp(region,"ZH_HK")?"zh-hk":region);
-        for(char *p=language;*p;p++)*p=(char)tolower((unsigned char)*p);
+        for(char *q=language;*q;q++)*q=(char)tolower((unsigned char)*q);
         break;
     }
     int n=-1;
-    if(oauth&&*oauth){
+    if(*id&&oauth&&*oauth){
         snprintf(url,sizeof(url),"https://api.twitch.tv/helix/streams?first=60&game_id=%s%s%s",id,language[0]?"&language=":"",language);
         twitch_follow_job_t auth={0};snprintf(auth.oauth,sizeof(auth.oauth),"%s",oauth);
         buf_t resp={0};
-        if(follow_request(url,NULL,&auth,1,&resp,abort_flag)==0)n=twitch_parse_category_streams((const char*)resp.data,out,max);
+        if(follow_request(url,NULL,&auth,1,&resp,abort_flag)==0){
+            n=twitch_parse_category_streams((const char*)resp.data,out,max);
+            if(n>=0)n=twitch_filter_category(out,n,id,name);
+        }
         buf_free(&resp);
+        if(n>=0)return n;
     }
-    if(n>=0||(abort_flag&&*abort_flag))return n;
-    char body[1024],err[160],escaped[256],filter[64]="";
+    /* Query the selected game by ID, or exact name when the catalog was
+       reconstructed locally. The old slug argument was not portable. */
+    char body[1024],err[160],escaped[256],filter[96]="";
+    if(twitch_json_escape(*id?id:name,escaped,sizeof(escaped))<0)return -1;
     if(language[0])snprintf(filter,sizeof(filter),", options: {languages: [%s]}",region);
-    if(slug[0]&&twitch_json_escape(slug,escaped,sizeof(escaped))>=0)
-        snprintf(body,sizeof(body),"{\"query\":\"query G($slug: String!) { game(slug: $slug) { streams(first: 60, sort: VIEWER_COUNT%s) { edges { node { " STREAM_FIELDS " broadcaster { login displayName profileImageURL(width:70) } } } } } }\",\"variables\":{\"slug\":\"%s\"}}",filter,escaped);
-    else
-        snprintf(body,sizeof(body),"{\"query\":\"query { game(id: \\\"%s\\\") { streams(first: 60, sort: VIEWER_COUNT%s) { edges { node { " STREAM_FIELDS " broadcaster { login displayName profileImageURL(width:70) } } } } } }\"}",id,filter);
-    buf_t resp={0};
-    if(twitch_gql(body,NULL,&resp,err,sizeof(err),abort_flag)==0)n=twitch_parse_list((const char*)resp.data,TW_LIST_CATEGORY,out,max,err,sizeof(err));
-    buf_free(&resp);return n;
+    for(int attempt=0;attempt<2&&!(abort_flag&&*abort_flag);attempt++){
+        /* Second request uses the documented legacy language parameter,
+           never a global or unfiltered directory. */
+        if(attempt&&language[0])snprintf(filter,sizeof(filter),", languages: [\\\"%s\\\"]",language);
+        else if(attempt)break;
+        int written=snprintf(body,sizeof(body),"{\"query\":\"query G($game: %s!) { game(%s: $game) { id streams(first: 60%s) { edges { node { " STREAM_FIELDS " broadcaster { login displayName profileImageURL(width:70) } } } } } }\",\"variables\":{\"game\":\"%s\"}}",*id?"ID":"String",*id?"id":"name",filter,escaped);
+        if(written<0||written>=(int)sizeof(body))return -1;
+        buf_t resp={0};
+        if(twitch_gql(body,NULL,&resp,err,sizeof(err),abort_flag)==0){
+            n=twitch_parse_list((const char*)resp.data,TW_LIST_CATEGORY,out,max,err,sizeof(err));
+            if(n>=0)n=twitch_filter_category(out,n,id,name);
+        }
+        buf_free(&resp);
+        LOGI("category streams: attempt=%d count=%d",attempt+1,n);
+        if(n>=0)return n;
+    }
+    return -1;
 }
 
 void twitch_refresh_saved(twitch_stream_t *items,int count,volatile int *abort_flag)

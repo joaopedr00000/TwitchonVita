@@ -155,7 +155,7 @@ static int g_tab = TAB_EXPLORE;
 static int g_side_focus = -1;
 static char g_game_filter[96],g_game_id[32],g_game_slug[128];
 static void explore_query(char *out,size_t cap){
-    if(g_game_id[0])snprintf(out,cap,"%s|%s|%s",g_game_id,region_code(),g_game_slug);
+    if(g_game_filter[0])snprintf(out,cap,"%s|%s|%s",g_game_id,region_code(),g_game_filter);
     else snprintf(out,cap,"%s",region_code());
 }
 
@@ -379,7 +379,7 @@ static void tab_load(int t)
         return;
     }
     list_job_t *j = &tb->job;
-    j->kind = t == TAB_EXPLORE ? (g_game_id[0]?TW_LIST_CATEGORY:TW_LIST_TOP) : TW_LIST_SEARCH;
+    j->kind = t == TAB_EXPLORE ? (g_game_filter[0]?TW_LIST_CATEGORY:TW_LIST_TOP) : TW_LIST_SEARCH;
     if(t==TAB_EXPLORE)explore_query(j->query,sizeof(j->query));else snprintf(j->query,sizeof(j->query),"%s",g_search);
     snprintf(j->oauth, sizeof(j->oauth), "%s", g_logged ? g_auth.access : "");
     if (task_start(&tb->task, list_job_run, j) == 0) {
@@ -513,15 +513,15 @@ static home_rect_t home_rect(int i)
 static int home_count(const tab_t *tb)
 {
     if(tb->state!=LS_READY)return 0;
-    if(tb!=&g_tabs[TAB_EXPLORE]||!g_game_filter[0]||g_game_id[0])return tb->count;
-    int n=0;for(int i=0;i<tb->count;i++)if(!strcmp(tb->items[i].game,g_game_filter))n++;
+    if(tb!=&g_tabs[TAB_EXPLORE]||!g_game_filter[0])return tb->count;
+    int n=0;for(int i=0;i<tb->count;i++)if(twitch_category_matches(&tb->items[i],g_game_id,g_game_filter))n++;
     return n;
 }
 static int home_index(const tab_t *tb,int pos)
 {
     if(pos<0)return -1;
-    if(tb!=&g_tabs[TAB_EXPLORE]||!g_game_filter[0]||g_game_id[0])return pos<tb->count?pos:-1;
-    for(int i=0;i<tb->count;i++)if(!strcmp(tb->items[i].game,g_game_filter)&&pos--==0)return i;
+    if(tb!=&g_tabs[TAB_EXPLORE]||!g_game_filter[0])return pos<tb->count?pos:-1;
+    for(int i=0;i<tb->count;i++)if(twitch_category_matches(&tb->items[i],g_game_id,g_game_filter)&&pos--==0)return i;
     return -1;
 }
 static int home_pos(const tab_t *tb)
@@ -2834,7 +2834,7 @@ static void games_screen(void)
         for(int i=0;i<tb->count&&n<60;i++){
             if(!tb->items[i].game[0])continue;
             int seen=0;for(int j=0;j<n;j++)if(!strcmp(category_job.items[j].name,tb->items[i].game)){seen=1;break;}
-            if(!seen){twitch_category_t *g=&category_job.items[n++];memset(g,0,sizeof(*g));snprintf(g->name,sizeof(g->name),"%s",tb->items[i].game);twitch_category_cover(g->name,g->art,sizeof(g->art));}
+            if(!seen){twitch_category_t *g=&category_job.items[n++];memset(g,0,sizeof(*g));snprintf(g->name,sizeof(g->name),"%s",tb->items[i].game);snprintf(g->id,sizeof(g->id),"%s",tb->items[i].game_id);twitch_category_cover(g->name,g->art,sizeof(g->art));}
         }
     }
     if(!n){toast(category_note(0));return;}
@@ -2866,7 +2866,7 @@ static void games_screen(void)
             snprintf(g_game_id,sizeof(g_game_id),"%s",g->id);
             snprintf(g_game_slug,sizeof(g_game_slug),"%s",g->slug);
             if(g_tv_layout){g_tv_home=0;g_tv_nav=2;g_tv_nav_focus=0;}
-            home_switch(TAB_EXPLORE);return;
+            home_switch(TAB_EXPLORE);if(tb->busy)task_cancel(&tb->task);return;
         }
         sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
         frame_begin();draw_home();int bx,by;draw_modal_box(w,h,&bx,&by);

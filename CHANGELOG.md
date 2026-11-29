@@ -26,3 +26,5 @@
 - Evict stale, non-loading image slots when visible thumbnails encounter slot pressure; keep cache and GPU budgets unchanged. Add regression fixtures for both category directory formats.
 
 - Handle hardware report of curl 27 on Twitch directory loading: prefer verified native API reads on Vita, recover read-only media/public GETs from allocation and CA initialization errors, remove shared X509_STORE reference counting and log native failure stages. Reduce curl transfer buffer to 16 KiB; keep peer and hostname verification enabled. Actual hardware cause of curl 27 still needs diagnostics.
+
+- Fix category selection by carrying the exact category ID/name through the worker, querying the selected game by ID/name, rejecting unrelated stream rows and applying the same filter in TV and handheld interfaces.

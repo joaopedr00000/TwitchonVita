@@ -24,6 +24,7 @@ typedef struct {
     char display[64];
     char title[192];
     char game[96];
+    char game_id[32];
     char preview[192];   /* 320x180 JPEG thumbnail (empty if offline) */
     char avatar[192];    /* 70x70 profile picture */
     int viewers;
@@ -31,6 +32,8 @@ typedef struct {
 } twitch_stream_t;
 
 typedef struct {char id[32],name[96],art[192],slug[128];} twitch_category_t;
+int twitch_category_matches(const twitch_stream_t *stream,const char *id,const char *name);
+int twitch_filter_category(twitch_stream_t *out,int n,const char *id,const char *name);
 void twitch_category_cover(const char *name,char *out,size_t cap);
 int twitch_parse_gql_categories(const char *json,twitch_category_t *out,int max);
 int twitch_parse_categories(const char *json,twitch_category_t *out,int max);
