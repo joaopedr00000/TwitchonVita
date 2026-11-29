@@ -22,6 +22,7 @@ add_executable(${PROJECT_NAME}
   src/http.c
   src/net_policy.c
   src/tls_trust.c
+  src/crypto_lock_vita.c
   src/irc_tls.c
   src/twitch.c
   src/m3u8.c
@@ -112,3 +113,8 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} ${PROJECT_NAME}.self
 # the data segment and the tool crashed (0xc0000374). VitaSDK's linker script
 # reserves this headroom before the data segment when __sce_headroom is defined.
 target_link_options(${PROJECT_NAME} PRIVATE "-Wl,--defsym,__sce_headroom=0x4000")
+
+# Avoid allocating one scarce Vita kernel UID for every OpenSSL object lock.
+foreach(sym CRYPTO_THREAD_lock_new CRYPTO_THREAD_read_lock CRYPTO_THREAD_write_lock CRYPTO_THREAD_unlock CRYPTO_THREAD_lock_free CRYPTO_atomic_add)
+  target_link_options(${PROJECT_NAME} PRIVATE "-Wl,--wrap=${sym}")
+endforeach()

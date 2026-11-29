@@ -1022,7 +1022,7 @@ static void *chat_thread(void *argp)
         for(int i=0;i<backoff*10&&C.running;i++)sceKernelDelayThread(100000);
         if(backoff<30)backoff*=2;
     }
-    C.alive=0;return NULL;
+    OPENSSL_thread_stop();C.alive=0;return NULL;
 }
 
 void chat_start(const char *login,const char *nick,const char *oauth,const char *sender_id)

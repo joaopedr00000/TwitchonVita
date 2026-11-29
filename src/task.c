@@ -1,10 +1,12 @@
 #include "task.h"
 #include <psp2/kernel/threadmgr.h>
+#include <openssl/crypto.h>
 
 static int task_thread(SceSize args, void *argp)
 {
     task_t *t = *(task_t **)argp;
     t->result = t->fn(t->arg, &t->abort_flag);
+    OPENSSL_thread_stop();
     t->busy = 0;
     t->done = 1;
     return sceKernelExitDeleteThread(0);

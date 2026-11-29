@@ -4,6 +4,7 @@
 #include "http.h"
 #include "log.h"
 #include <pthread.h>
+#include <openssl/crypto.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -84,7 +85,7 @@ static void *worker(void *unused){
         pthread_mutex_unlock(&g_lock);
         buf_free(&tmp);
     }
-    http_free(c);return NULL;
+    http_free(c);OPENSSL_thread_stop();return NULL;
 }
 void img_init(void){
     memset(g_img,0,sizeof(g_img));g_running=1;g_stop=0;

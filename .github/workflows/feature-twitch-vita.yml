@@ -64,6 +64,8 @@ jobs:
           set -euo pipefail
           gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/log_privacy_test.c src/log.c -o /tmp/vt-log-test
           /tmp/vt-log-test
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread tests/crypto_lock_test.c src/crypto_lock_vita.c -o /tmp/vt-crypto-lock-test $(pkg-config --cflags openssl)
+          /tmp/vt-crypto-lock-test
           sudo apt-get update -qq
           sudo apt-get install -y -qq libcurl4-openssl-dev libssl-dev
           python3 tests/tls_negative_test.py
@@ -181,6 +183,8 @@ jobs:
               cmake -S . -B build-ci -DCMAKE_BUILD_TYPE=Release
               # vita_create_vpk target is SDK/version-dependent; build all.
               cmake --build build-ci -j4
+              arm-vita-eabi-nm build-ci/VitaTwitch | grep -E " T __wrap_CRYPTO_THREAD_lock_new$"
+              arm-vita-eabi-nm build-ci/VitaTwitch | grep -E " T __wrap_CRYPTO_atomic_add$"
               mkdir -p build-ci/security-inventory
               arm-vita-eabi-gcc --version > build-ci/security-inventory/compiler.txt
               find "$VITASDK/arm-vita-eabi" -type f -name "*.pc" -exec cp {} build-ci/security-inventory/ \;
@@ -209,18 +213,18 @@ jobs:
           print('PASS experimental VitaSDK VPK, version 01.34, title ID, CA bundle and approved artwork')
           PY
           # Verify the compiled executable carries the requested build marker.
-          grep -aFq "1.34-security-tls-diag02" build-ci/VitaTwitch
-          pkg="Twitch-1.34-TLS-diag02-${GITHUB_SHA:0:7}.vpk"
+          grep -aFq "1.34-security-tls-diag03" build-ci/VitaTwitch
+          pkg="Twitch-1.34-TLS-diag03-${GITHUB_SHA:0:7}.vpk"
           cp build-ci/VitaTwitch.vpk "$pkg"
           sha256sum "$pkg" > SHA256SUMS.txt
-          printf "commit=%s\nversion=1.34-security-tls-diag02\n" "$GITHUB_SHA" > BUILD-ID.txt
+          printf "commit=%s\nversion=1.34-security-tls-diag03\n" "$GITHUB_SHA" > BUILD-ID.txt
       - name: Generate dependency inventory and CycloneDX SBOM
         run: python3 scripts/security_sbom.py build-ci/security-inventory sbom.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Twitch-1.34-TLS-diag02-${{ github.sha }}
+          name: Twitch-1.34-TLS-diag03-${{ github.sha }}
           path: |
-            Twitch-1.34-TLS-diag02-*.vpk
+            Twitch-1.34-TLS-diag03-*.vpk
             BUILD-ID.txt
             SHA256SUMS.txt
             ca-bundle.sha256
