@@ -1157,6 +1157,7 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
     if(pp->login)snprintf(profile_job.login,sizeof(profile_job.login),"%s",pp->login);
     if(pp->login)snprintf(viewer_job.login,sizeof(viewer_job.login),"%s",pp->login);
     uint64_t viewer_last_request=0;
+    uint64_t security_last_input=sceKernelGetProcessTimeWide();
 
     int64_t recording_base=TS_NOPTS;uint64_t pause_started=0;
     int cur = -1;                 /* slot on screen */
@@ -1176,6 +1177,8 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
         uint64_t now_us = sceKernelGetProcessTimeWide();
 
         ui_input_poll(&input);
+        if(input.held||input.touch_down)security_last_input=now_us;
+        if(pp->idle_lock_minutes>0&&now_us>=security_last_input&&now_us-security_last_input>=(uint64_t)pp->idle_lock_minutes*60000000ULL){ret=PLAYER_SECURITY_LOCK;break;}
         unsigned pressed=input.pressed;
         unsigned new_buttons=input.held & ~previous_held;
         previous_held=input.held;

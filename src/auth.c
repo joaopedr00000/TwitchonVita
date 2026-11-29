@@ -208,11 +208,12 @@ static int refresh(auth_t *a, char *err, size_t errlen, volatile int *abort_flag
     }
     rt = curl_easy_escape(c, a->refresh, 0);
     if(!rt){http_free(c);return -1;}
-    snprintf(form, sizeof(form), "client_id=%s&grant_type=refresh_token&refresh_token=%s",
+    int form_len=snprintf(form, sizeof(form), "client_id=%s&grant_type=refresh_token&refresh_token=%s",
              TWITCH_CLIENT_ID, rt ? rt : "");
     if(rt)secure_storage_wipe(rt,strlen(rt));
     curl_free(rt);
     http_free(c);
+    if(form_len<0||form_len>=(int)sizeof(form)){secure_storage_wipe(form,sizeof(form));return -1;}
     if (post_form("https://id.twitch.tv/oauth2/token", form, &resp, &status, abort_flag) < 0)
         ret = -2;
     else if (status==200&&auth_parse_token((const char *)resp.data, a, err, errlen) == AUTH_OK)
@@ -255,12 +256,15 @@ static void fetch_profile(auth_t *a, volatile int *abort_flag)
 
 int auth_ensure_token(auth_t *a, char *err, size_t errlen, volatile int *abort_flag)
 {
-    int r = validate(a, abort_flag);
+    auth_t candidate=*a;
+    int r = validate(&candidate, abort_flag);
     if (r == -1) {
-        r = refresh(a, err, errlen, abort_flag);
+        r = refresh(&candidate, err, errlen, abort_flag);
         if (r == 0)
-            r = validate(a, abort_flag);
+            r = validate(&candidate, abort_flag);
     }
+    if(r==0)*a=candidate;
+    secure_storage_wipe(&candidate,sizeof(candidate));
     if (r == -1)
         snprintf(err, errlen, vt_msg("La sesion ha caducado. Vuelve a iniciar sesion."));
     else if(r!=0)

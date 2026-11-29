@@ -472,10 +472,10 @@ static void auth_update(void)
         LOGE("comprobacion de sesion fallida (%d): %s", r, g_auth_job.err);
     if (r == 0) {
         g_auth = g_auth_job.a;
-        if(g_remember)auth_save(&g_auth, AUTH_FILE);
+        if(g_remember&&!g_private)auth_save(&g_auth, AUTH_FILE);
     } else if (r == -1) {
         g_logged = 0;
-        memset(&g_auth, 0, sizeof(g_auth));
+        secure_storage_wipe(&g_auth,sizeof(g_auth));
         sceIoRemove(AUTH_FILE);sceIoRemove(AUTH_FILE ".tmp");secure_storage_lock();g_remember=0;
         toast(g_auth_job.err);
     }
@@ -1175,12 +1175,19 @@ static int vault_prompt(int create){
 done:
     secure_storage_wipe(pass,sizeof(pass));secure_storage_wipe(again,sizeof(again));return ok;
 }
+static int privacy_confirm(const char *title);
+static void legacy_discard_offer(void){
+    if(!vault_exists(LEGACY_AUTH_FILE)&&!vault_exists(LEGACY_AUTH_FILE ".tmp"))return;
+    if(!privacy_confirm(privacy_text("Sessão antiga sem criptografia. Apagar e entrar novamente?","Sesión antigua sin cifrar. ¿Eliminar e iniciar sesión de nuevo?","Unencrypted legacy session. Delete and sign in again?")))return;
+    sceIoRemove(LEGACY_AUTH_FILE);sceIoRemove(LEGACY_AUTH_FILE ".tmp");
+    if(vault_exists(LEGACY_AUTH_FILE)||vault_exists(LEGACY_AUTH_FILE ".tmp"))modal_message("Privacy",privacy_text("Falha ao excluir credenciais antigas","Error al eliminar credenciales antiguas","Failed to delete legacy credentials"));
+}
 static int vault_restore(void){
     int existing=vault_exists(AUTH_FILE),legacy=vault_exists(LEGACY_AUTH_FILE);
     g_remember=0;
     if(!existing&&!legacy)return 0;
     if(!vault_prompt(!existing)){
-        if(legacy)modal_message("Privacy",privacy_text("Sessão antiga ainda em texto puro. Ative o cofre ou apague os dados antigos nas configurações.","La sesión antigua sigue sin cifrar. Active la bóveda o elimine los datos antiguos.","Legacy session remains unencrypted. Enable the vault or remove the old data in settings."));
+        if(legacy)legacy_discard_offer();
         return 0;
     }
     if(existing){
@@ -1192,8 +1199,9 @@ static int vault_restore(void){
     if(legacy){sceIoRemove(LEGACY_AUTH_FILE);sceIoRemove(LEGACY_AUTH_FILE ".tmp");}
     g_remember=1;return 1;
 fail:
-    secure_storage_lock();secure_storage_wipe(&g_auth,sizeof(g_auth));return 0;
+    secure_storage_lock();secure_storage_wipe(&g_auth,sizeof(g_auth));if(legacy)legacy_discard_offer();return 0;
 }
+static int security_player_run(player_params_t *pp,char *err,int errlen);
 static void vault_remember_toggle(void){
     if(g_private){toast(privacy_text("Modo privado: sessão temporária","Modo privado: sesión temporal","Private mode: temporary session"));return;}
     if(g_remember){g_remember=0;vault_delete();return;}
@@ -1329,7 +1337,7 @@ static void play_selected(void)
     scePowerSetArmClockFrequency(vt_profile_clock(g_profile,pp.height,pp.fps));
     LOGI("startup: entering player");
     unsigned long long opened_at=sceKernelGetProcessTimeWide();
-    r = player_run(&pp, err, sizeof(err));
+    r = security_player_run(&pp, err, sizeof(err));
     unsigned long long elapsed=sceKernelGetProcessTimeWide()-opened_at;
     LOGI("quality flow: player returned %d",r);
     scePowerSetArmClockFrequency(333);
@@ -1537,6 +1545,12 @@ static void account_clear(int erase){
     g_search[0]=0;img_clear();settings_save();
     tab_load(g_tab);if(g_tab!=TAB_FOLLOWED)tab_load(TAB_FOLLOWED);
 }
+static int security_player_run(player_params_t *pp,char *err,int errlen){
+    pp->idle_lock_minutes=g_remember&&secure_storage_ready()?g_lock_minutes:0;
+    int rc=player_run(pp,err,errlen);
+    if(rc==PLAYER_SECURITY_LOCK){account_clear(0);toast(privacy_text("Cofre bloqueado por inatividade","Bóveda bloqueada por inactividad","Vault locked due to inactivity"));return 0;}
+    return rc;
+}
 static void account_logout(void){
     account_clear(1);toast(vt_msg("Has cerrado sesion"));
 }
@@ -1570,20 +1584,21 @@ static void account_login(void)
 {
     static login_job_t job;
     static task_t task;
+    char code[32]={0};
 
     if (!net_connected()) {
         modal_message(vt_msg("Sin conexion"), vt_msg("Conecta la Vita a una red Wi-Fi para iniciar sesion."));
-        return;
+        goto login_cleanup;
     }
     memset(&job, 0, sizeof(job));
     LOGI("login: pidiendo codigo de dispositivo");
     if (run_with_spinner(&task, login_start_run, &job, vt_msg("Pidiendo un codigo a Twitch...")) < 0)
-        return;
+        goto login_cleanup;
     if (task.result >= 0)
         LOGI("login: codigo recibido, caduca en %d s, consulta cada %d s", job.dev.expires_in, job.dev.interval);
     if (task.result < 0) {
         modal_message(vt_msg("No se pudo iniciar sesion"), job.err);
-        return;
+        goto login_cleanup;
     }
 
     unsigned long long now = sceKernelGetProcessTimeWide();
@@ -1592,7 +1607,6 @@ static void account_login(void)
     int polling = 0;
 
     /* show the code with spaced letters: "ABCD EFGH" */
-    char code[32];
     size_t cl = strlen(job.dev.user_code);
     snprintf(code, sizeof(code), "%.*s %s", (int)(cl / 2), job.dev.user_code, job.dev.user_code + cl / 2);
 
@@ -1604,7 +1618,7 @@ static void account_login(void)
                 task_cancel(&task);
                 task_wait(&task);
             }
-            return;
+            goto login_cleanup;
         }
         if (polling && task_done(&task)) {
             polling = 0;
@@ -1624,11 +1638,11 @@ static void account_login(void)
                 toast(hi);
                 g_tab = TAB_FOLLOWED;
                 tab_load(TAB_FOLLOWED);
-                return;
+                goto login_cleanup;
             }
             if (r < 0) {
                 modal_message(vt_msg("No se pudo iniciar sesion"), job.err);
-                return;
+                goto login_cleanup;
             }
             if (r == AUTH_SLOW_DOWN)
                 job.dev.interval += 5;
@@ -1637,7 +1651,7 @@ static void account_login(void)
         if (!polling && now >= next_poll) {
             if (now >= expires) {
                 modal_message(vt_msg("Codigo caducado"), vt_msg("El codigo ha caducado. Pulsa SELECT para pedir otro."));
-                return;
+                goto login_cleanup;
             }
             if (task_start(&task, login_poll_run, &job) == 0)
                 polling = 1;
@@ -1662,6 +1676,9 @@ static void account_login(void)
         footer_hint(x+w-200,176,y+h-22,g_back_name,vt_msg("Cancelar"));
         frame_end();
     }
+login_cleanup:
+    secure_storage_wipe(&job,sizeof(job));
+    secure_storage_wipe(code,sizeof(code));
 }
 
 static void account_screen(void)
@@ -1811,7 +1828,8 @@ static void privacy_logs(void){
         if(n<0||n==4)return;
         if(n==0){g_log_diagnostic=!g_log_diagnostic;log_set_diagnostic(g_log_diagnostic);settings_save();}
         if(n==1){char tail[200];if(log_tail(tail,sizeof(tail))<0||!tail[0])snprintf(tail,sizeof(tail),"%s",privacy_text("Sem registros","Sin registros","No log entries"));modal_message("Logs",tail);}
-        if(n==2){int rc=log_export(DATA_DIR "/diagnostics.txt");modal_message("Logs",rc==0?DATA_DIR "/diagnostics.txt":privacy_text("Falha ao exportar","Error de exportación","Export failed"));}
+        if(n==2&&g_private){toast(privacy_text("Exportação desativada no modo privado","Exportación desactivada en modo privado","Export disabled in private mode"));}
+        if(n==2&&!g_private){int rc=log_export(DATA_DIR "/diagnostics.txt");modal_message("Logs",rc==0?DATA_DIR "/diagnostics.txt":privacy_text("Falha ao exportar","Error de exportación","Export failed"));}
         if(n==3&&privacy_confirm(privacy_text("Apagar todos os logs?","¿Eliminar los registros?","Delete logs?"))){log_clear();sceIoRemove(DATA_DIR "/diagnostics.txt");sceIoRemove(DATA_DIR "/diagnostics.txt.tmp");}
     }
 }
@@ -1819,7 +1837,7 @@ static int revoke_run(void *arg,volatile int *abort_flag){return auth_revoke_acc
 static void privacy_delete_all(void);
 static void privacy_session(void){
     for(;;){
-        const char *labels[]={privacy_text("Bloquear cofre agora","Bloquear bóveda","Lock vault now"),privacy_text("Desbloquear cofre","Desbloquear bóveda","Unlock vault"),privacy_text("Bloqueio na tela inicial","Bloqueo en inicio","Home idle lock"),privacy_text("Apagar sessão local","Eliminar sesión local","Delete local session"),privacy_text("Revogar token na Twitch","Revocar token en Twitch","Revoke Twitch token"),privacy_text("Apagar dados locais","Eliminar datos locales","Delete local data"),vt_tr(VT_I_BACK)};
+        const char *labels[]={privacy_text("Bloquear cofre agora","Bloquear bóveda","Lock vault now"),privacy_text("Desbloquear cofre","Desbloquear bóveda","Unlock vault"),privacy_text("Bloqueio por inatividade","Bloqueo por inactividad","Idle lock"),privacy_text("Apagar sessão local","Eliminar sesión local","Delete local session"),privacy_text("Revogar token na Twitch","Revocar token en Twitch","Revoke Twitch token"),privacy_text("Apagar dados locais","Eliminar datos locales","Delete local data"),vt_tr(VT_I_BACK)};
         char time[32];if(g_lock_minutes)snprintf(time,sizeof(time),"%d min",g_lock_minutes);else snprintf(time,sizeof(time),"%s",vt_tr(VT_I_OFF));
         const char *values[]={NULL,NULL,time,NULL,NULL,NULL,NULL};
         int n=privacy_choice(privacy_text("Sessão e cofre","Sesión y bóveda","Session and vault"),labels,values,7);
@@ -2062,7 +2080,7 @@ static int clip_preview(const char *login,const twitch_media_t *v,const m3u8_var
     pp.preview_playlist=v?NULL:snapshot->text;pp.url=q->url;pp.channel=login;pp.title=v?v->title:"Clip preview";
     pp.quality=q->name;pp.width=q->width;pp.height=q->height;pp.fps=q->fps;pp.font=ui_font;pp.btn_back=g_btn_back;pp.profile=g_profile;pp.volume=&g_volume;
     scePowerSetArmClockFrequency(vt_profile_clock(g_profile,pp.height,pp.fps));
-    int rc=player_run(&pp,err,sizeof(err));scePowerSetArmClockFrequency(333);
+    int rc=security_player_run(&pp,err,sizeof(err));scePowerSetArmClockFrequency(333);
     if(rc<0||rc==PLAYER_RECONNECT){modal_message("Preview",err[0]?err:"Preview unavailable");return -1;}
     return rc==PLAYER_RECORDING_END?1:0;
 }
@@ -2145,7 +2163,7 @@ static int play_clip_mp4(twitch_media_t *v,char *failure,size_t failure_cap,int 
     pp.duration_seconds=v->seconds>0?v->seconds:60;pp.start_seconds=pos;pp.position_seconds=&pos;pp.seek_requested=&target;pp.loading_backdrop=g_media_backdrop;
     pp.url=j.url;pp.channel=v->channel;pp.title=v->title;pp.quality="MP4";pp.height=j.height;pp.width=j.width;pp.fps=j.fps;
     pp.font=ui_font;pp.btn_back=g_btn_back;pp.profile=g_profile;pp.volume=&g_volume;
-    scePowerSetArmClockFrequency(vt_profile_clock(g_profile,pp.height,pp.fps));int rc=player_run(&pp,err,sizeof(err));scePowerSetArmClockFrequency(333);
+    scePowerSetArmClockFrequency(vt_profile_clock(g_profile,pp.height,pp.fps));int rc=security_player_run(&pp,err,sizeof(err));scePowerSetArmClockFrequency(333);
     *position=pos;
     if(rc==PLAYER_SEEK){pos=target;*position=pos;continue;}
     if(rc==PLAYER_PREVIOUS_MEDIA||rc==PLAYER_NEXT_MEDIA)return rc;
@@ -2172,7 +2190,7 @@ static int recorded_play(twitch_media_t *v,int can_previous,int can_next){
             pp.url=q->url;pp.channel=v->channel;pp.title=v->title;pp.quality=q->name;pp.width=q->width;pp.height=q->height;pp.fps=q->fps;
             pp.font=ui_font;pp.btn_back=g_btn_back;pp.profile=g_profile;pp.volume=&g_volume;pp.loading_backdrop=g_media_backdrop;
             pp.variants=options;pp.variant_count=cn;pp.variant_current=cs;pp.variant_requested=&requested;
-            scePowerSetArmClockFrequency(vt_profile_clock(g_profile,pp.height,pp.fps));int rc=player_run(&pp,err,sizeof(err));scePowerSetArmClockFrequency(333);
+            scePowerSetArmClockFrequency(vt_profile_clock(g_profile,pp.height,pp.fps));int rc=security_player_run(&pp,err,sizeof(err));scePowerSetArmClockFrequency(333);
             if(rc==PLAYER_SEEK){clip_pos=target;continue;}
             if(rc==PLAYER_CHANGE_QUALITY&&requested>=0&&requested<cn){cs=requested;continue;}
             if(rc==PLAYER_PREVIOUS_MEDIA||rc==PLAYER_NEXT_MEDIA)return rc;
@@ -2196,7 +2214,7 @@ static int recorded_play(twitch_media_t *v,int can_previous,int can_next){
         pp.url=q->url;pp.channel=v->channel;pp.title=v->title;pp.quality=q->name;pp.width=q->width;pp.height=q->height;pp.fps=q->fps;
         pp.font=ui_font;pp.btn_back=g_btn_back;pp.profile=g_profile;pp.volume=&g_volume;pp.variants=variants;pp.variant_count=n;pp.variant_current=sel;pp.variant_requested=&requested;
         scePowerSetArmClockFrequency(vt_profile_clock(g_profile,pp.height,pp.fps));
-        int rc=player_run(&pp,err,sizeof(err));
+        int rc=security_player_run(&pp,err,sizeof(err));
         scePowerSetArmClockFrequency(333);
         if(rc==PLAYER_RECORDING_END)pos=0;
         if(rc==PLAYER_SEEK)pos=target;
@@ -2913,6 +2931,7 @@ int main(void)
     for (int t = 0; t < TAB_COUNT; t++)
         g_tabs[t].sel = t == TAB_SEARCH ? -1 : 0;
 
+    if(g_private)legacy_discard_offer();
     if (!g_private&&vault_restore()) {
         LOGI("sesion guardada de @%s, comprobando", g_auth.login);
         g_logged = 1;

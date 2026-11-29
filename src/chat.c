@@ -586,6 +586,7 @@ int chat_build_msg(const irc_line_t *l, chat_msg_t *m)
 #ifndef VT_NO_NET
 
 #include "http.h"
+#include "secure_storage.h"
 #include "tls_trust.h"
 #include "twitch.h"
 #include <pthread.h>
@@ -797,7 +798,7 @@ done:
     if(req>=0)sceHttpDeleteRequest(req);
     if(conn>=0)sceHttpDeleteConnection(conn);
     if(tpl>=0)sceHttpDeleteTemplate(tpl);
-    memset(auth,0,sizeof(auth));
+    secure_storage_wipe(auth,sizeof(auth));
 #undef CHAT_CHECK
     return rc;
 }
@@ -876,6 +877,7 @@ cleanup:
     if(http)sceHttpTerm();
     if(ssl)sceSslTerm();
     http_native_unlock();
+    secure_storage_wipe(escaped,sizeof(escaped));secure_storage_wipe(payload,sizeof(payload));secure_storage_wipe(response,sizeof(response));
     return ret;
 }
 static void *chat_sender_thread(void *argp){
@@ -1042,7 +1044,7 @@ void chat_stop(void)
     }
     if(C.sender_started){pthread_join(C.sender_thread,NULL);C.sender_started=0;}
     if(chat_session&&C.session_updated&&C.session.access[0]&&!strcmp(chat_session->user_id,C.session.user_id))*chat_session=C.session;
-    memset(&C.session,0,sizeof(C.session));memset(C.oauth,0,sizeof(C.oauth));C.nick[0]=0;
+    secure_storage_wipe(&C.session,sizeof(C.session));secure_storage_wipe(C.oauth,sizeof(C.oauth));secure_storage_wipe(C.nick,sizeof(C.nick));secure_storage_wipe(C.sender_id,sizeof(C.sender_id));secure_storage_wipe(C.outgoing,sizeof(C.outgoing));secure_storage_wipe(C.pending,sizeof(C.pending));
 }
 
 int chat_retry_auth(void){return 0;}
