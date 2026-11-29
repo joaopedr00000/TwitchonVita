@@ -947,6 +947,9 @@ static void *chat_thread(void *argp)
             if(rc==CURLE_OK)LOGI("chat: direct verified OpenSSL transport connected");
             else LOGW("chat: direct verified OpenSSL failed code=%d",(int)rc);
         }
+        /* Preserve the direct error if cURL also fails, rather than hiding
+           native socket/TLS diagnostics behind the generic cURL 27. */
+        CURLcode direct_error=rc;
         if(rc!=CURLE_OK&&!C.stop){
             CURL *c=curl_easy_init();transport.curl=c;
             if(c){
@@ -970,6 +973,7 @@ static void *chat_thread(void *argp)
             if(rc==CURLE_OK)LOGI("chat: direct verified OpenSSL fallback connected");
             else LOGW("chat: direct verified OpenSSL fallback failed code=%d",(int)rc);
         }
+        if(rc!=CURLE_OK&&prefer_direct&&direct_error!=CURLE_OK)rc=direct_error;
         if(rc==CURLE_OK&&!C.stop){
             char hello[160];snprintf(hello,sizeof(hello),"CAP REQ :twitch.tv/tags twitch.tv/commands\r\nPASS SCHMOOPIIE\r\nNICK justinfan%d\r\nJOIN #%s\r\n",10000+rand()%80000,C.login);
             ok=irc_send(&transport,hello)==0;

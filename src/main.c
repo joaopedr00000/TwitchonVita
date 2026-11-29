@@ -2866,7 +2866,8 @@ static void games_screen(void)
             snprintf(g_game_id,sizeof(g_game_id),"%s",g->id);
             snprintf(g_game_slug,sizeof(g_game_slug),"%s",g->slug);
             if(g_tv_layout){g_tv_home=0;g_tv_nav=2;g_tv_nav_focus=0;}
-            home_switch(TAB_EXPLORE);if(tb->busy)task_cancel(&tb->task);return;
+            if(tb->busy)task_cancel(&tb->task);
+            home_switch(TAB_EXPLORE);return;
         }
         sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
         frame_begin();draw_home();int bx,by;draw_modal_box(w,h,&bx,&by);

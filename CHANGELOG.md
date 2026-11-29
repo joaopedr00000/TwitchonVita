@@ -28,3 +28,5 @@
 - Handle hardware report of curl 27 on Twitch directory loading: prefer verified native API reads on Vita, recover read-only media/public GETs from allocation and CA initialization errors, remove shared X509_STORE reference counting and log native failure stages. Reduce curl transfer buffer to 16 KiB; keep peer and hostname verification enabled. Actual hardware cause of curl 27 still needs diagnostics.
 
 - Fix category selection by carrying the exact category ID/name through the worker, querying the selected game by ID/name, rejecting unrelated stream rows and applying the same filter in TV and handheld interfaces.
+
+- Use native Vita TCP sockets for the primary encrypted IRC path (no cURL allocation during native TCP connection); retain verified OpenSSL handshake and bounded connect timeout, log native failures and retain cURL fallback. Host tests cover shared TLS logic, not the native Vita socket API.

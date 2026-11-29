@@ -6,6 +6,8 @@
  * The socket and BIO are owned by this object until close. */
 typedef struct {
     CURL *tcp;
+    int native_fd;
+    int native_open;
     SSL_CTX *ctx;
     SSL *ssl;
     BIO_METHOD *method;

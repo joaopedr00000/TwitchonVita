@@ -5,22 +5,88 @@
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef __vita__
+#include <psp2/net/net.h>
+#include "log.h"
+#endif
 
 static int bio_create(BIO *b){BIO_set_init(b,1);BIO_set_data(b,NULL);return 1;}
 static int bio_destroy(BIO *b){if(b){BIO_set_data(b,NULL);BIO_set_init(b,0);}return 1;}
+#ifdef __vita__
+static int net_pending(int rc){
+    unsigned code=(unsigned)rc;
+    return code==(unsigned)SCE_NET_ERROR_EAGAIN||code==(unsigned)SCE_NET_ERROR_EINPROGRESS||
+           code==(unsigned)SCE_NET_ERROR_EALREADY||code==(unsigned)SCE_NET_ERROR_EINTR;
+}
+static CURLcode native_connect(vt_irc_tls_t *t,const char *host,unsigned port,volatile int *stop){
+    SceNetSockaddrIn addr;memset(&addr,0,sizeof(addr));
+    addr.sin_len=sizeof(addr);addr.sin_family=SCE_NET_AF_INET;addr.sin_port=sceNetHtons((unsigned short)port);
+    int resolver=sceNetResolverCreate("vt-irc-dns",NULL,0);
+    if(resolver<0){LOGW("IRC native DNS create rc=%08X",(unsigned)resolver);return CURLE_COULDNT_RESOLVE_HOST;}
+    int rc=sceNetResolverStartNtoa(resolver,host,&addr.sin_addr,3000000,1,0);
+    sceNetResolverDestroy(resolver);
+    if(rc<0){LOGW("IRC native DNS rc=%08X",(unsigned)rc);return CURLE_COULDNT_RESOLVE_HOST;}
+    if(stop&&*stop)return CURLE_ABORTED_BY_CALLBACK;
+    int fd=sceNetSocket("vt-irc",SCE_NET_AF_INET,SCE_NET_SOCK_STREAM,0);
+    if(fd<0){LOGW("IRC native socket rc=%08X",(unsigned)fd);return CURLE_COULDNT_CONNECT;}
+    t->native_fd=fd;t->native_open=1;
+    int one=1;
+    rc=sceNetSetsockopt(fd,SCE_NET_SOL_SOCKET,SCE_NET_SO_NBIO,&one,sizeof(one));
+    if(rc<0)return CURLE_COULDNT_CONNECT;
+    rc=sceNetConnect(fd,(SceNetSockaddr*)&addr,sizeof(addr));
+    if(rc==0)return CURLE_OK;
+    if(!net_pending(rc)){LOGW("IRC native connect rc=%08X",(unsigned)rc);return CURLE_COULDNT_CONNECT;}
+    int ep=sceNetEpollCreate("vt-irc-epoll",0);
+    if(ep<0)return CURLE_COULDNT_CONNECT;
+    SceNetEpollEvent event;memset(&event,0,sizeof(event));event.events=SCE_NET_EPOLLOUT|SCE_NET_EPOLLERR|SCE_NET_EPOLLHUP;
+    CURLcode result=CURLE_COULDNT_CONNECT;
+    if(sceNetEpollControl(ep,SCE_NET_EPOLL_CTL_ADD,fd,&event)>=0){
+        result=CURLE_OPERATION_TIMEDOUT;
+        for(int i=0;i<100;i++){
+            if(stop&&*stop){result=CURLE_ABORTED_BY_CALLBACK;break;}
+            int n=sceNetEpollWait(ep,&event,1,100000);
+            if(n<0){result=CURLE_COULDNT_CONNECT;break;}
+            if(n>0){
+                int error=0;unsigned len=sizeof(error);
+                rc=sceNetGetsockopt(fd,SCE_NET_SOL_SOCKET,SCE_NET_SO_ERROR,&error,&len);
+                if(rc==0&&!error&&(event.events&SCE_NET_EPOLLOUT)&&!(event.events&(SCE_NET_EPOLLERR|SCE_NET_EPOLLHUP)))result=CURLE_OK;
+                else {LOGW("IRC native connect completion rc=%08X so=%08X",(unsigned)rc,(unsigned)error);result=CURLE_COULDNT_CONNECT;}
+                break;
+            }
+        }
+    }
+    sceNetEpollDestroy(ep);return result;
+}
+#endif
 static int bio_read(BIO *b,char *buf,int size){
     BIO_clear_retry_flags(b);
-    CURL *c=BIO_get_data(b);size_t n=0;
-    if(!c||!buf||size<=0)return 0;
-    CURLcode rc=curl_easy_recv(c,buf,(size_t)size,&n);
+    vt_irc_tls_t *t=BIO_get_data(b);size_t n=0;
+    if(!t||!buf||size<=0)return 0;
+#ifdef __vita__
+    if(t->native_open){
+        int rc=sceNetRecv(t->native_fd,buf,(unsigned)size,0);
+        if(net_pending(rc)){BIO_set_retry_read(b);return -1;}
+        return rc>=0?rc:-1;
+    }
+#endif
+    if(!t->tcp)return -1;
+    CURLcode rc=curl_easy_recv(t->tcp,buf,(size_t)size,&n);
     if(rc==CURLE_AGAIN){BIO_set_retry_read(b);return -1;}
     return rc==CURLE_OK?(int)n:-1;
 }
 static int bio_write(BIO *b,const char *buf,int size){
     BIO_clear_retry_flags(b);
-    CURL *c=BIO_get_data(b);size_t n=0;
-    if(!c||!buf||size<=0)return 0;
-    CURLcode rc=curl_easy_send(c,buf,(size_t)size,&n);
+    vt_irc_tls_t *t=BIO_get_data(b);size_t n=0;
+    if(!t||!buf||size<=0)return 0;
+#ifdef __vita__
+    if(t->native_open){
+        int rc=sceNetSend(t->native_fd,buf,(unsigned)size,0);
+        if(net_pending(rc)||rc==0){BIO_set_retry_write(b);return -1;}
+        return rc>0?rc:-1;
+    }
+#endif
+    if(!t->tcp)return -1;
+    CURLcode rc=curl_easy_send(t->tcp,buf,(size_t)size,&n);
     if(rc==CURLE_AGAIN||(rc==CURLE_OK&&!n)){BIO_set_retry_write(b);return -1;}
     return rc==CURLE_OK?(int)n:-1;
 }
@@ -28,16 +94,21 @@ static long bio_ctrl(BIO *b,int cmd,long num,void *ptr){
     (void)b;(void)num;(void)ptr;
     return cmd==BIO_CTRL_FLUSH?1:0;
 }
+#ifndef __vita__
 static int cancelled(void *p,curl_off_t a,curl_off_t b,curl_off_t c,curl_off_t d){
     (void)a;(void)b;(void)c;(void)d;
     return p&&*(volatile int*)p;
 }
+#endif
 void vt_irc_tls_close(vt_irc_tls_t *t){
     if(!t)return;
     SSL_free(t->ssl);
     SSL_CTX_free(t->ctx);
     BIO_meth_free(t->method);
     if(t->tcp)curl_easy_cleanup(t->tcp);
+#ifdef __vita__
+    if(t->native_open)sceNetSocketClose(t->native_fd);
+#endif
     memset(t,0,sizeof(*t));
 }
 CURLcode vt_irc_tls_open(vt_irc_tls_t *t,const char *host,unsigned port,
@@ -47,6 +118,10 @@ CURLcode vt_irc_tls_open(vt_irc_tls_t *t,const char *host,unsigned port,
         return CURLE_BAD_FUNCTION_ARGUMENT;
     memset(t,0,sizeof(*t));
     CURLcode rc=CURLE_SSL_CONNECT_ERROR;
+#ifdef __vita__
+    rc=native_connect(t,host,port,stop);
+    if(rc!=CURLE_OK)goto fail;
+#else
     char url[300];int written=snprintf(url,sizeof(url),"http://%s:%u/",host,port);
     if(written<0||written>=(int)sizeof(url))return CURLE_BAD_FUNCTION_ARGUMENT;
     t->tcp=curl_easy_init();if(!t->tcp)return CURLE_OUT_OF_MEMORY;
@@ -60,13 +135,14 @@ CURLcode vt_irc_tls_open(vt_irc_tls_t *t,const char *host,unsigned port,
     SET(CURLOPT_XFERINFODATA,(void*)stop);SET(CURLOPT_NOPROGRESS,0L);
 #undef SET
     rc=curl_easy_perform(t->tcp);if(rc!=CURLE_OK)goto fail;
+#endif
     rc=CURLE_SSL_CONNECT_ERROR;
-    t->ctx=SSL_CTX_new(TLS_client_method());if(!t->ctx)goto fail;
+    t->ctx=SSL_CTX_new(TLS_client_method());if(!t->ctx){rc=CURLE_OUT_OF_MEMORY;goto fail;}
     if(SSL_CTX_set_min_proto_version(t->ctx,TLS1_2_VERSION)!=1)goto fail;
     SSL_CTX_set_verify(t->ctx,SSL_VERIFY_PEER,NULL);
     rc=vt_tls_install_ca(t->ctx);if(rc!=CURLE_OK)goto fail;
     rc=CURLE_SSL_CONNECT_ERROR;
-    t->ssl=SSL_new(t->ctx);if(!t->ssl)goto fail;
+    t->ssl=SSL_new(t->ctx);if(!t->ssl){rc=CURLE_OUT_OF_MEMORY;goto fail;}
     X509_VERIFY_PARAM_set_hostflags(SSL_get0_param(t->ssl),X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
     if(SSL_set1_host(t->ssl,host)!=1||SSL_set_tlsext_host_name(t->ssl,host)!=1)goto fail;
     SSL_set_mode(t->ssl,SSL_MODE_ENABLE_PARTIAL_WRITE|SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
@@ -75,7 +151,7 @@ CURLcode vt_irc_tls_open(vt_irc_tls_t *t,const char *host,unsigned port,
        !BIO_meth_set_read(t->method,bio_read)||!BIO_meth_set_write(t->method,bio_write)||
        !BIO_meth_set_ctrl(t->method,bio_ctrl))goto fail;
     BIO *bio=BIO_new(t->method);if(!bio)goto fail;
-    BIO_set_data(bio,t->tcp);SSL_set_bio(t->ssl,bio,bio);
+    BIO_set_data(bio,t);SSL_set_bio(t->ssl,bio,bio);
     SSL_set_connect_state(t->ssl);
     for(unsigned i=0;i<1200;i++){
         if(stop&&*stop){rc=CURLE_ABORTED_BY_CALLBACK;goto fail;}
