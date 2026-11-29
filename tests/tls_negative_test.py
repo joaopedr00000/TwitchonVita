@@ -36,7 +36,12 @@ def leaf(directory, name, ca, hostname, expired=False):
     return key,cert
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200);self.end_headers();self.wfile.write(b"OK")
+        self.send_response(200)
+        self.send_header("Content-Length","2")
+        self.send_header("Connection","close")
+        self.end_headers()
+        self.wfile.write(b"OK")
+        self.wfile.flush()
     def log_message(self,*args): pass
 with tempfile.TemporaryDirectory() as tmp:
     p=Path(tmp)
