@@ -12,3 +12,5 @@
 - Add private mode, individual external service switches, actual HTTP/vault status, access-token revocation UI, local deletion, diagnostic log controls, manual vault lock and home inactivity lock.
 
 - Bound JSON DOM size, reject malformed strings and trailing content, clear freed strings, guard TS PES/AU memory growth, validate MP4 sample offsets and allocation failures, reject unsafe live playlist sequences/durations. Add parser fuzzing, log privacy and host negative TLS tests.
+
+- Wipe device-login state on cancellation, timeout and errors; validate refreshed credentials before committing them to the active account. Clear chat credentials and outgoing buffers after use, block log export in private mode, offer explicit deletion of unmigrated legacy plaintext, and extend idle lock to active player loops. Add a tracked-text credential scan and cppcheck report for portable C modules. Suspension, nested menus, hardware checks and full dependency/CVE review remain pending.
