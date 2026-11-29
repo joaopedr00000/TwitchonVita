@@ -933,7 +933,7 @@ static void *chat_thread(void *argp)
     static char rbuf[16384];
     static irc_line_t line;
     static chat_msg_t msg;
-    int backoff=1,emotes_done=0,prefer_direct=0;
+    int backoff=1,emotes_done=0,prefer_direct=1;
     char room_id[32]="";
     (void)argp;
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(),SCE_KERNEL_CPU_MASK_USER_2);
@@ -1009,6 +1009,7 @@ static void *chat_thread(void *argp)
         }
         if(rc==CURLE_OK&&!join_reported)prefer_direct=!transport.direct.ssl;
         else if(join_reported)prefer_direct=transport.direct.ssl!=NULL;
+        else if(rc==CURLE_SSL_CACERT_BADFILE)prefer_direct=1;
         irc_transport_close(&transport);
         if(!C.running)break;
         if(rc!=CURLE_OK)set_status(vt_lang_current()==2?"Chat: conexão falhou (%d), nova tentativa em %d s":vt_lang_current()==1?"Chat: conexión falló (%d), reintento en %d s":"Chat: connection failed (%d), retry in %d s",(int)rc,backoff);

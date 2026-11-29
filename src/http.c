@@ -243,11 +243,11 @@ int http_verified_read(CURL *c,int trust,const char *url,const char *body,struct
     if(preferred){
         int rc=http_native_read(url,body,oauth,gql,out,status,abort_flag);
         if(!rc||(abort_flag&&*abort_flag))return rc;
-        if(trust!=CURLE_OK)return rc;
+        if(!c||trust!=CURLE_OK)return rc;
     }
-    int rc=trust==CURLE_OK?http_request(c,url,body,headers,out,status,abort_flag):-trust;
-    if((trust!=CURLE_OK||rc==-CURLE_SSL_CACERT_BADFILE)&&!*status&&!(abort_flag&&*abort_flag)&&!preferred){
-        int ca_failure=trust==CURLE_SSL_CACERT_BADFILE||rc==-CURLE_SSL_CACERT_BADFILE;
+    int rc=(c&&trust==CURLE_OK)?http_request(c,url,body,headers,out,status,abort_flag):-(trust!=CURLE_OK?trust:CURLE_SSL_CACERT_BADFILE);
+    if((!c||trust!=CURLE_OK||rc==-CURLE_SSL_CACERT_BADFILE||rc==-CURLE_SSL_CONNECT_ERROR)&&!*status&&!(abort_flag&&*abort_flag)&&!preferred){
+        int ca_failure=!c||trust==CURLE_SSL_CACERT_BADFILE||rc==-CURLE_SSL_CACERT_BADFILE;
         rc=http_native_read(url,body,oauth,gql,out,status,abort_flag);
         if(!rc&&ca_failure&&!__atomic_exchange_n(&native_preferred,1,__ATOMIC_RELAXED))
             LOGI("tls: verified native transport preferred for read-only requests after CA error 77");
@@ -266,10 +266,10 @@ int http_public_get(CURL *c,const char *url,buf_t *out,long *status,volatile int
     int rc;
     if(preferred){
         rc=native_request(url,NULL,NULL,0,0,NULL,NULL,limit,out,status,abort_flag);
-        if(!rc||(abort_flag&&*abort_flag))return rc;
+        if(!rc||(abort_flag&&*abort_flag)||!c)return rc;
     }
-    rc=http_request(c,url,NULL,NULL,out,status,abort_flag);
-    if(!preferred&&rc==-CURLE_SSL_CACERT_BADFILE&&!*status&&!(abort_flag&&*abort_flag)){
+    rc=c?http_request(c,url,NULL,NULL,out,status,abort_flag):-CURLE_SSL_CACERT_BADFILE;
+    if(!preferred&&(rc==-CURLE_SSL_CACERT_BADFILE||rc==-CURLE_SSL_CONNECT_ERROR)&&!*status&&!(abort_flag&&*abort_flag)){
         rc=native_request(url,NULL,NULL,0,0,NULL,NULL,limit,out,status,abort_flag);
         if(!rc)__atomic_store_n(&native_preferred,1,__ATOMIC_RELAXED);
     }

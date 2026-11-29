@@ -660,10 +660,7 @@ int twitch_gql(const char *body, const char *oauth, buf_t *resp,
     char auth[128];
     CURL *c = http_new();
 
-    if (!c) {
-        snprintf(err, errlen, vt_msg("No se pudo iniciar curl"));
-        return -1;
-    }
+    /* A failed curl CA initialization must not disable verified native GQL. */
     hdr = curl_slist_append(hdr, "Client-ID: " TWITCH_CLIENT_ID);
     hdr = curl_slist_append(hdr, "Content-Type: text/plain;charset=UTF-8");
     if (oauth && oauth[0]) {
@@ -698,11 +695,13 @@ static int follow_request(const char *url,const char *body,twitch_follow_job_t *
                           int helix,buf_t *resp,volatile int *abort_flag)
 {
     if(!j->oauth[0]||strlen(j->oauth)>100||strpbrk(j->oauth,"\r\n")){j->status=6;return -1;}
-    CURL *c=http_new();if(!c){j->status=8;return -1;}
-    if(vt_tls_configure(c)!=CURLE_OK){http_free(c);j->status=7;LOGW("follow: TLS configuration failed");return -1;}
-    curl_easy_setopt(c,CURLOPT_FOLLOWLOCATION,0L);
-    curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,5L);
-    curl_easy_setopt(c,CURLOPT_TIMEOUT,10L);
+    CURL *c=http_new();
+    int trust=c?CURLE_OK:CURLE_SSL_CACERT_BADFILE;
+    if(c){
+        curl_easy_setopt(c,CURLOPT_FOLLOWLOCATION,0L);
+        curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,5L);
+        curl_easy_setopt(c,CURLOPT_TIMEOUT,10L);
+    }
     char auth[160];snprintf(auth,sizeof(auth),"Authorization: %s %s",helix?"Bearer":"OAuth",j->oauth);
     struct curl_slist *h=NULL,*next;
     const char *headers[]={"Client-ID: " TWITCH_CLIENT_ID,"Content-Type: text/plain;charset=UTF-8",auth};
@@ -710,7 +709,8 @@ static int follow_request(const char *url,const char *body,twitch_follow_job_t *
     for(int i=0;i<3;i++){
         next=curl_slist_append(h,headers[i]);if(!next){j->status=8;goto done;}h=next;
     }
-    int net=http_request(c,url,body,h,resp,&status,abort_flag);
+    int read_only=!body||!strstr(body,"mutation");
+    int net=read_only?http_verified_read(c,trust,url,body,h,j->oauth,!helix,resp,&status,abort_flag):(c?http_request(c,url,body,h,resp,&status,abort_flag):-CURLE_SSL_CACERT_BADFILE);
     LOGI("follow: %s %s http=%ld curl=%d",helix?"helix":"gql",body&&strstr(body,"mutation")?"mutation":"read",status,net);
     if(net<0){
         j->status=(net==-(int)CURLE_SSL_CONNECT_ERROR||net==-(int)CURLE_PEER_FAILED_VERIFICATION||net==-(int)CURLE_SSL_CACERT_BADFILE)?7:8;

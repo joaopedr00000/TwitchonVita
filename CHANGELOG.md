@@ -20,3 +20,5 @@
 - Restore chat connectivity attempts using an independently verified OpenSSL TLS 1.2+ IRC transport over a raw curl TCP socket when the ordinary cURL TLS path fails. Never transmit IRC before successful chain, hostname and date verification. Report connection failures and retry promptly on missing JOIN; add local positive and negative TLS tests for the new path.
 
 - Add configurable automatic encrypted session restoration without a local password, keep the optional password vault separate, refuse plaintext fallback, and test safe-memory failure and tampering on host.
+
+- Retry IRC using direct TLS first on Vita, import and cache individually parsed embedded CA roots instead of rejecting the entire store due to an unsupported root, test curl SSL context callback, restore verified native fallback for authenticated category reads and image workers, and retain queued/loading thumbnails long enough for slow connections.

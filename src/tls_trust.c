@@ -9,47 +9,55 @@
 #include "log.h"
 #endif
 
-CURLcode vt_tls_install_ca(void *ctx)
-{
-    if(!ctx || sizeof(vt_ca_bundle)<2)return CURLE_SSL_CACERT_BADFILE;
-    BIO *bio=BIO_new_mem_buf(vt_ca_bundle,(int)(sizeof(vt_ca_bundle)-1));
-    if(!bio)return CURLE_OUT_OF_MEMORY;
-    STACK_OF(X509_INFO) *info=PEM_X509_INFO_read_bio(bio,NULL,NULL,NULL);
-    BIO_free(bio);
-    if(!info){ERR_clear_error();return CURLE_SSL_CACERT_BADFILE;}
+/* Parse one PEM certificate at a time rather than requiring OpenSSL to
+ * materialize the entire Mozilla bundle as an X509_INFO stack. The bundle
+ * is immutable; unsupported roots may be skipped, never replaced with
+ * untrusted certificates. A peer still needs a valid chain to a loaded CA. */
+static CRYPTO_ONCE ca_once=CRYPTO_ONCE_STATIC_INIT;
+static X509_STORE *ca_store;
+static int ca_count,ca_skipped;
+static void init_ca_store(void){
+    static const char begin[]="-----BEGIN CERTIFICATE-----";
+    static const char end[]="-----END CERTIFICATE-----";
+    const char *cursor=(const char*)vt_ca_bundle;
     X509_STORE *store=X509_STORE_new();
-    int count=0,failed=0;
-    if(store){
-        for(int i=0;i<sk_X509_INFO_num(info);i++){
-            X509_INFO *item=sk_X509_INFO_value(info,i);
-            if(item->x509){
-                if(X509_STORE_add_cert(store,item->x509)==1)count++;
-                else {
-                    unsigned long e=ERR_peek_last_error();
-                    if(ERR_GET_LIB(e)==ERR_LIB_X509&&ERR_GET_REASON(e)==X509_R_CERT_ALREADY_IN_HASH_TABLE){ERR_clear_error();continue;}
-                    failed=1;break;
-                }
-            }
-        }
+    if(!store)return;
+    while((cursor=strstr(cursor,begin))!=NULL){
+        const char *tail=strstr(cursor,end);
+        if(!tail)break;
+        size_t len=(size_t)(tail-cursor)+sizeof(end)-1;
+        BIO *bio=len<=16384?BIO_new_mem_buf(cursor,(int)len):NULL;
+        X509 *cert=bio?PEM_read_bio_X509(bio,NULL,NULL,NULL):NULL;
+        if(cert){
+            if(X509_STORE_add_cert(store,cert)==1)ca_count++;
+            else ca_skipped++;
+        }else ca_skipped++;
+        X509_free(cert);BIO_free(bio);ERR_clear_error();
+        cursor=tail+sizeof(end)-1;
     }
-    sk_X509_INFO_pop_free(info,X509_INFO_free);
-    ERR_clear_error();
-    if(!store||failed||count<100){X509_STORE_free(store);return CURLE_SSL_CACERT_BADFILE;}
-    SSL_CTX_set_cert_store((SSL_CTX*)ctx,store);
+    if(ca_count==0){X509_STORE_free(store);return;}
+    ca_store=store;
+}
+CURLcode vt_tls_install_ca(void *ctx){
+    if(!ctx||sizeof(vt_ca_bundle)<2)return CURLE_SSL_CACERT_BADFILE;
+    if(!CRYPTO_THREAD_run_once(&ca_once,init_ca_store)||!ca_store)return CURLE_SSL_CACERT_BADFILE;
+    if(X509_STORE_up_ref(ca_store)!=1)return CURLE_OUT_OF_MEMORY;
+    SSL_CTX_set_cert_store((SSL_CTX*)ctx,ca_store);
+#ifdef __vita__
+    LOGI("tls: embedded CA roots loaded=%d skipped=%d",ca_count,ca_skipped);
+#endif
     return CURLE_OK;
 }
-#if LIBCURL_VERSION_NUM < 0x074D00
-static CURLcode trust_callback(CURL *c,void *ctx,void *unused)
-{
-    (void)c;(void)unused;
-    return vt_tls_install_ca(ctx);
+#if defined(__vita__) || defined(VT_TLS_FORCE_CALLBACK) || LIBCURL_VERSION_NUM < 0x074D00
+static CURLcode trust_callback(CURL *c,void *ctx,void *unused){
+    (void)c;(void)unused;return vt_tls_install_ca(ctx);
 }
 #endif
 CURLcode vt_tls_configure(CURL *c)
 {
     if(!c||sizeof(vt_ca_bundle)<2)return CURLE_SSL_CACERT_BADFILE;
     /* The host build with CAINFO_BLOB does not need backend introspection. */
-#if defined(__vita__) || LIBCURL_VERSION_NUM < 0x074D00
+#if defined(__vita__) || defined(VT_TLS_FORCE_CALLBACK) || LIBCURL_VERSION_NUM < 0x074D00
     const curl_version_info_data *info=curl_version_info(CURLVERSION_NOW);
 #endif
 #ifdef __vita__
@@ -63,13 +71,14 @@ CURLcode vt_tls_configure(CURL *c)
     OPT(CURLOPT_SSLVERSION,(long)CURL_SSLVERSION_TLSv1_2);
     OPT(CURLOPT_CAINFO,(char*)NULL);
     OPT(CURLOPT_CAPATH,(char*)NULL);
-#if LIBCURL_VERSION_NUM >= 0x074D00
+#if !defined(__vita__) && !defined(VT_TLS_FORCE_CALLBACK) && LIBCURL_VERSION_NUM >= 0x074D00
     /* CAINFO_BLOB supersedes filesystem CAINFO; avoids Vita/newlib BIO path
      * failures before SSL_CTX_FUNCTION is called. Static bundle lifetime. */
     struct curl_blob ca={(void*)vt_ca_bundle,sizeof(vt_ca_bundle)-1,CURL_BLOB_NOCOPY};
     OPT(CURLOPT_CAINFO_BLOB,&ca);
 #else
     if(!info||!info->ssl_version||strncmp(info->ssl_version,"OpenSSL/",8)!=0)return CURLE_NOT_BUILT_IN;
+    /* Explicit in-memory store avoids Vita filesystem CA lookup (curl 77). */
     OPT(CURLOPT_SSL_CTX_FUNCTION,trust_callback);
 #endif
 #undef OPT

@@ -20,8 +20,8 @@
 #define MAX_READY 8
 #define HOME_BUDGET (12u*1024u*1024u)
 #define PLAYER_BUDGET (8u*1024u*1024u)
-#define HOME_TTL 4000u
-#define PLAYER_TTL 20000u
+#define HOME_TTL 30000u
+#define PLAYER_TTL 30000u
 #define ALLOC_GRANULE (256u*1024u)
 enum { IMG_FREE, IMG_QUEUED, IMG_LOADING, IMG_READY, IMG_TEXTURE, IMG_FAILED };
 typedef struct {
@@ -55,10 +55,10 @@ static size_t bounded_write(char *p,size_t size,size_t nmemb,void *arg){
 static void *worker(void *unused){
     (void)unused;
     sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(),SCE_KERNEL_CPU_MASK_USER_2);
-    CURL *c=http_new();if(!c)return NULL;
-    curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,bounded_write);
+    CURL *c=http_new();
+    if(c){curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,bounded_write);
     curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,5L);
-    curl_easy_setopt(c,CURLOPT_TIMEOUT,10L);
+    curl_easy_setopt(c,CURLOPT_TIMEOUT,10L);}
     while(g_running){
         char url[MAX_URL];int pick=-1,best_prio=-1,ready=0;unsigned serial=0,best_age=0,now=now_ms();
         pthread_mutex_lock(&g_lock);
@@ -66,7 +66,7 @@ static void *worker(void *unused){
         int begin=g_player?HOME_IMAGES:0,end=g_player?MAX_IMAGES:HOME_IMAGES;
         if(ready<MAX_READY&&!g_clear_pending)for(int i=begin;i<end;i++){
             image_t *im=&g_img[i];unsigned age=now-im->stamp;
-            if(im->state!=IMG_QUEUED||age>(g_player?5000u:800u))continue;
+            if(im->state!=IMG_QUEUED||age>(g_player?10000u:8000u))continue;
             int prio=im->prio&&age<300u?2:im->prio?1:0;
             if(pick<0||prio>best_prio||(prio==best_prio&&age<best_age)){pick=i;best_prio=prio;best_age=age;}
         }
@@ -145,7 +145,7 @@ void img_frame(void){
         if(im->state==IMG_FREE)continue;
         /* A serial number prevents a cancelled request from writing into a reused slot. */
         if(g_clear_pending||i<begin||i>=end||
-           age>(im->state==IMG_TEXTURE||im->state==IMG_FAILED?ttl:g_player?5000u:1200u)){
+           age>(im->state==IMG_TEXTURE||im->state==IMG_FAILED?ttl:im->state==IMG_LOADING?30000u:10000u)){
             release_slot(im,&fenced);g_stat_evicted++;
         }
     }
@@ -222,8 +222,8 @@ static vita2d_texture *request(const char *url,int prio){
         image_t *im=&g_img[i];
         if(im->state==IMG_FREE){if(free_slot<0)free_slot=i;continue;}
         if(strcmp(im->url,url))continue;
-        if(prio||now-im->stamp>300u){im->stamp=now;im->prio=prio;}
-        if(im->state==IMG_FAILED&&prio&&now-im->failed_at>15000u){im->state=IMG_QUEUED;im->serial=++g_serial;}
+        if(prio||now-im->stamp>300u){im->stamp=now;if(prio||im->state!=IMG_QUEUED)im->prio=prio;}
+        if(im->state==IMG_FAILED&&prio&&now-im->failed_at>5000u){im->state=IMG_QUEUED;im->serial=++g_serial;}
         vita2d_texture *t=im->state==IMG_TEXTURE?im->tex:NULL;
         pthread_mutex_unlock(&g_lock);return t;
     }
