@@ -24,3 +24,5 @@
 - Retry IRC using direct TLS first on Vita, import and cache individually parsed embedded CA roots instead of rejecting the entire store due to an unsupported root, test curl SSL context callback, restore verified native fallback for authenticated category reads and image workers, and retain queued/loading thumbnails long enough for slow connections.
 
 - Evict stale, non-loading image slots when visible thumbnails encounter slot pressure; keep cache and GPU budgets unchanged. Add regression fixtures for both category directory formats.
+
+- Handle hardware report of curl 27 on Twitch directory loading: prefer verified native API reads on Vita, recover read-only media/public GETs from allocation and CA initialization errors, remove shared X509_STORE reference counting and log native failure stages. Reduce curl transfer buffer to 16 KiB; keep peer and hostname verification enabled. Actual hardware cause of curl 27 still needs diagnostics.

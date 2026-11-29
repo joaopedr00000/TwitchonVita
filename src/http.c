@@ -2,6 +2,7 @@
 #include "log.h"
 #include "tls_trust.h"
 #include "net_policy.h"
+#include "http_recovery.h"
 #include <openssl/crypto.h>
 
 #include <string.h>
@@ -56,7 +57,7 @@ CURL *http_new(void)
     curl_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, 20L);
-    curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 64L * 1024L);
+    curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 16L * 1024L);
     /* Fail closed: never disable peer/host verification. */
 #define SECOPT(k,v) do { if(curl_easy_setopt(c,k,v)!=CURLE_OK) goto fail; } while(0)
     SECOPT(CURLOPT_PROTOCOLS,(long)CURLPROTO_HTTPS);
@@ -68,7 +69,8 @@ CURL *http_new(void)
     SECOPT(CURLOPT_UNRESTRICTED_AUTH,0L);
     SECOPT(CURLOPT_AUTOREFERER,0L);
     SECOPT(CURLOPT_PROXY,"");
-    if(vt_tls_configure(c)!=CURLE_OK)goto fail;
+    CURLcode trust=vt_tls_configure(c);
+    if(trust!=CURLE_OK){LOGW("HTTPS: TLS configuration failed curl=%d",(int)trust);goto fail;}
 #undef SECOPT
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, progress_cb);
@@ -102,6 +104,8 @@ int http_request(CURL *c, const char *url, const char *post_body,
     CURLcode res=CURLE_OK;
     unsigned long long t0=sceKernelGetProcessTimeWide();
 #define REQUEST_OPT(k,v) do{res=curl_easy_setopt(c,k,v);if(res!=CURLE_OK)goto finish;}while(0)
+    char error[CURL_ERROR_SIZE]={0};
+    REQUEST_OPT(CURLOPT_ERRORBUFFER,error);
     REQUEST_OPT(CURLOPT_FOLLOWLOCATION,0L);
     REQUEST_OPT(CURLOPT_URL,url);
     REQUEST_OPT(CURLOPT_WRITEDATA,out);
@@ -127,6 +131,7 @@ int http_request(CURL *c, const char *url, const char *post_body,
     }
 finish:
 #undef REQUEST_OPT
+    curl_easy_setopt(c,CURLOPT_ERRORBUFFER,NULL);
     curl_easy_setopt(c,CURLOPT_HTTPHEADER,NULL);
     curl_easy_setopt(c,CURLOPT_POSTFIELDS,NULL);
     curl_easy_setopt(c,CURLOPT_HTTPGET,1L);
@@ -138,6 +143,7 @@ finish:
         if(!(abort_flag&&*abort_flag))LOGE("HTTPS curl=%d HTTP=%ld elapsed=%llu ms",(int)res,*status,ms);
         if(res==CURLE_PEER_FAILED_VERIFICATION)LOGW("TLS certificate rejected: check console date/time and CA trust");
         if(res==CURLE_SSL_CACERT_BADFILE)LOGW("TLS CA store unavailable (77)");
+        if(res==CURLE_OUT_OF_MEMORY)LOGW("TLS/curl allocation failure (27); use verified native recovery for reads");
         buf_reset(out);if(out->data)out->data[0]=0;
     }else if(*status>=400&&!(out->data&&strstr((const char*)out->data,"authorization_pending"))){
         LOGE("HTTPS HTTP=%ld elapsed=%llu ms",*status,ms);
@@ -206,7 +212,7 @@ static int native_request(const char *url,const char *body,const char *oauth,int
     }rc=-1;
 done:
     if(rc<0){int se=0;unsigned detail=0;if(req>=0)sceHttpsGetSslError(req,&se,&detail);
-        LOGW("native HTTPS: rc=%08X ssl=%08X detail=%08X",(unsigned)rc,(unsigned)se,detail);
+        LOGW("native HTTPS: stage=%s rc=%08X ssl=%08X detail=%08X",stage,(unsigned)rc,(unsigned)se,detail);
         if(!(abort_flag&&*abort_flag))__atomic_store_n(&tls_state,-2,__ATOMIC_RELAXED);
         buf_reset(out);if(out->data)out->data[0]=0;}
     else {LOGI("native HTTPS: HTTP %ld bytes=%u",*status,(unsigned)out->size);if(*status)__atomic_store_n(&tls_state,2,__ATOMIC_RELAXED);}
@@ -240,17 +246,23 @@ int http_verified_read(CURL *c,int trust,const char *url,const char *body,struct
     if(body&&(!gql||strcmp(url,"https://gql.twitch.tv/gql")||strstr(body,"mutation")))return -CURLE_BAD_FUNCTION_ARGUMENT;
     if(abort_flag&&*abort_flag)return -CURLE_ABORTED_BY_CALLBACK;
     int preferred=__atomic_load_n(&native_preferred,__ATOMIC_RELAXED);
+#ifdef __vita__
+    /* API reads are small and the native transport avoids the curl/OpenSSL
+       initialization regression. Media remains curl-first until recovery. */
+    if(gql||!strncmp(url,"https://api.twitch.tv/helix/",sizeof("https://api.twitch.tv/helix/")-1))preferred=1;
+#endif
     if(preferred){
         int rc=http_native_read(url,body,oauth,gql,out,status,abort_flag);
         if(!rc||(abort_flag&&*abort_flag))return rc;
         if(!c||trust!=CURLE_OK)return rc;
     }
     int rc=(c&&trust==CURLE_OK)?http_request(c,url,body,headers,out,status,abort_flag):-(trust!=CURLE_OK?trust:CURLE_SSL_CACERT_BADFILE);
-    if((!c||trust!=CURLE_OK||rc==-CURLE_SSL_CACERT_BADFILE||rc==-CURLE_SSL_CONNECT_ERROR)&&!*status&&!(abort_flag&&*abort_flag)&&!preferred){
-        int ca_failure=!c||trust==CURLE_SSL_CACERT_BADFILE||rc==-CURLE_SSL_CACERT_BADFILE;
+    if(!preferred&&vt_http_recovery_allowed(rc,*status,abort_flag&&*abort_flag)){
+        int original=rc;
         rc=http_native_read(url,body,oauth,gql,out,status,abort_flag);
-        if(!rc&&ca_failure&&!__atomic_exchange_n(&native_preferred,1,__ATOMIC_RELAXED))
-            LOGI("tls: verified native transport preferred for read-only requests after CA error 77");
+        if(!rc&&!__atomic_exchange_n(&native_preferred,1,__ATOMIC_RELAXED))
+            LOGI("tls: verified native transport preferred after curl=%d",-original);
+        else if(rc)LOGW("HTTPS read recovery: curl=%d native=%d",-original,-rc);
     }
     return rc;
 }
@@ -269,7 +281,7 @@ int http_public_get(CURL *c,const char *url,buf_t *out,long *status,volatile int
         if(!rc||(abort_flag&&*abort_flag)||!c)return rc;
     }
     rc=c?http_request(c,url,NULL,NULL,out,status,abort_flag):-CURLE_SSL_CACERT_BADFILE;
-    if(!preferred&&(rc==-CURLE_SSL_CACERT_BADFILE||rc==-CURLE_SSL_CONNECT_ERROR)&&!*status&&!(abort_flag&&*abort_flag)){
+    if(!preferred&&vt_http_recovery_allowed(rc,*status,abort_flag&&*abort_flag)){
         rc=native_request(url,NULL,NULL,0,0,NULL,NULL,limit,out,status,abort_flag);
         if(!rc)__atomic_store_n(&native_preferred,1,__ATOMIC_RELAXED);
     }

@@ -945,6 +945,7 @@ static void *chat_thread(void *argp)
         if(prefer_direct){
             rc=vt_irc_tls_open(&transport.direct,"irc.chat.twitch.tv",6697,&C.stop,irc_delay_ms);
             if(rc==CURLE_OK)LOGI("chat: direct verified OpenSSL transport connected");
+            else LOGW("chat: direct verified OpenSSL failed code=%d",(int)rc);
         }
         if(rc!=CURLE_OK&&!C.stop){
             CURL *c=curl_easy_init();transport.curl=c;
@@ -964,7 +965,7 @@ static void *chat_thread(void *argp)
         }
         if(rc!=CURLE_OK&&!prefer_direct&&!C.stop&&
            (rc==CURLE_SSL_CACERT_BADFILE||rc==CURLE_SSL_CONNECT_ERROR||
-            rc==CURLE_PEER_FAILED_VERIFICATION||rc==CURLE_NOT_BUILT_IN||rc==CURLE_UNKNOWN_OPTION)){
+            rc==CURLE_PEER_FAILED_VERIFICATION||rc==CURLE_NOT_BUILT_IN||rc==CURLE_UNKNOWN_OPTION||rc==CURLE_OUT_OF_MEMORY)){
             rc=vt_irc_tls_open(&transport.direct,"irc.chat.twitch.tv",6697,&C.stop,irc_delay_ms);
             if(rc==CURLE_OK)LOGI("chat: direct verified OpenSSL fallback connected");
             else LOGW("chat: direct verified OpenSSL fallback failed code=%d",(int)rc);

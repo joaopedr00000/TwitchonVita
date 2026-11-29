@@ -9,19 +9,17 @@
 #include "log.h"
 #endif
 
-/* Parse one PEM certificate at a time rather than requiring OpenSSL to
- * materialize the entire Mozilla bundle as an X509_INFO stack. The bundle
- * is immutable; unsupported roots may be skipped, never replaced with
- * untrusted certificates. A peer still needs a valid chain to a loaded CA. */
-static CRYPTO_ONCE ca_once=CRYPTO_ONCE_STATIC_INIT;
-static X509_STORE *ca_store;
-static int ca_count,ca_skipped;
-static void init_ca_store(void){
+/* Avoid cross-context reference counting on the Vita OpenSSL port.
+ * Import roots incrementally into the SSL_CTX's own certificate store.
+ * A failed import never authorizes an untrusted peer. */
+CURLcode vt_tls_install_ca(void *ctx){
+    if(!ctx||sizeof(vt_ca_bundle)<2)return CURLE_SSL_CACERT_BADFILE;
+    X509_STORE *store=SSL_CTX_get_cert_store((SSL_CTX*)ctx);
+    if(!store)return CURLE_OUT_OF_MEMORY;
     static const char begin[]="-----BEGIN CERTIFICATE-----";
     static const char end[]="-----END CERTIFICATE-----";
     const char *cursor=(const char*)vt_ca_bundle;
-    X509_STORE *store=X509_STORE_new();
-    if(!store)return;
+    int count=0,skipped=0;
     while((cursor=strstr(cursor,begin))!=NULL){
         const char *tail=strstr(cursor,end);
         if(!tail)break;
@@ -29,24 +27,22 @@ static void init_ca_store(void){
         BIO *bio=len<=16384?BIO_new_mem_buf(cursor,(int)len):NULL;
         X509 *cert=bio?PEM_read_bio_X509(bio,NULL,NULL,NULL):NULL;
         if(cert){
-            if(X509_STORE_add_cert(store,cert)==1)ca_count++;
-            else ca_skipped++;
-        }else ca_skipped++;
+            if(X509_STORE_add_cert(store,cert)==1)count++;
+            else {
+                unsigned long e=ERR_peek_last_error();
+                if(ERR_GET_LIB(e)==ERR_LIB_X509&&ERR_GET_REASON(e)==X509_R_CERT_ALREADY_IN_HASH_TABLE)count++;
+                else skipped++;
+            }
+        }else skipped++;
         X509_free(cert);BIO_free(bio);ERR_clear_error();
         cursor=tail+sizeof(end)-1;
     }
-    if(ca_count==0){X509_STORE_free(store);return;}
-    ca_store=store;
-}
-CURLcode vt_tls_install_ca(void *ctx){
-    if(!ctx||sizeof(vt_ca_bundle)<2)return CURLE_SSL_CACERT_BADFILE;
-    if(!CRYPTO_THREAD_run_once(&ca_once,init_ca_store)||!ca_store)return CURLE_SSL_CACERT_BADFILE;
-    if(X509_STORE_up_ref(ca_store)!=1)return CURLE_OUT_OF_MEMORY;
-    SSL_CTX_set_cert_store((SSL_CTX*)ctx,ca_store);
 #ifdef __vita__
-    LOGI("tls: embedded CA roots loaded=%d skipped=%d",ca_count,ca_skipped);
+    LOGI("tls: context CA roots loaded=%d skipped=%d",count,skipped);
+#else
+    (void)skipped;
 #endif
-    return CURLE_OK;
+    return count?CURLE_OK:CURLE_SSL_CACERT_BADFILE;
 }
 #if defined(__vita__) || defined(VT_TLS_FORCE_CALLBACK) || LIBCURL_VERSION_NUM < 0x074D00
 static CURLcode trust_callback(CURL *c,void *ctx,void *unused){

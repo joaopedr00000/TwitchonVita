@@ -67,6 +67,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libcurl4-openssl-dev libssl-dev
           python3 tests/tls_negative_test.py
+          gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/http_recovery_test.c -o /tmp/vt-http-recovery $(pkg-config --cflags libcurl)
+          /tmp/vt-http-recovery
       - name: Parser fuzzing under ASan and UBSan
         run: |
           set -euo pipefail
