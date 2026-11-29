@@ -16,6 +16,13 @@ int main(void){
     assert(strstr(out,"searchFor") && !strstr(out,"languages:"));
     assert(twitch_build_list_body(TW_LIST_FOLLOWED,"PT",out,sizeof(out))>0);
     assert(strstr(out,"followedLiveUsers") && !strstr(out,"languages:"));
-    puts("PASS Explore language filter and global/search/follow isolation");
+    twitch_category_t categories[4];
+    int count=twitch_parse_gql_categories("{\"data\":{\"games\":{\"edges\":[{\"node\":{\"id\":\"42\",\"name\":\"Test\",\"displayName\":\"Test Category\",\"slug\":\"test\"}}]}}}",categories,4);
+    assert(count==1 && !strcmp(categories[0].id,"42") && !strcmp(categories[0].slug,"test"));
+    assert(categories[0].art[0]);
+    count=twitch_parse_categories("{\"data\":[{\"id\":\"42\",\"name\":\"Test\",\"box_art_url\":\"https://static-cdn.jtvnw.net/ttv-boxart/Test-{width}x{height}.jpg\"}]}",categories,4);
+    assert(count==1 && strstr(categories[0].art,"144x192"));
+    assert(twitch_parse_categories("{\"error\":\"Unauthorized\"}",categories,4)<0);
+    puts("PASS Explore language filters, GQL and Helix category parsing");
     return 0;
 }

@@ -35,7 +35,7 @@ typedef struct {
 static image_t g_img[MAX_IMAGES];
 static pthread_mutex_t g_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_t g_threads[WORKERS];
-static int g_nthreads,g_player,g_clear_pending;
+static int g_nthreads,g_player,g_clear_pending,g_slot_pressure;
 static volatile int g_running,g_stop;
 static unsigned g_serial,g_version,g_last_log;
 static size_t g_bytes,g_peak;
@@ -150,6 +150,19 @@ void img_frame(void){
         }
     }
     g_clear_pending=0;
+    /* A full slot table must not delay new visible items for the cache TTL. */
+    if(g_slot_pressure){
+        for(int k=0;k<4;k++){
+            int victim=-1;unsigned oldest=500u;
+            for(int j=begin;j<end;j++){
+                image_t *im=&g_img[j];unsigned age=now-im->stamp;
+                if(im->state!=IMG_FREE&&im->state!=IMG_LOADING&&age>oldest){victim=j;oldest=age;}
+            }
+            if(victim<0)break;
+            release_slot(&g_img[victim],&fenced);g_stat_evicted++;
+        }
+        g_slot_pressure=0;
+    }
     while(g_bytes>limit){
         int k=oldest_texture(now,500u,-1);if(k<0)break;
         release_slot(&g_img[k],&fenced);g_stat_evicted++;
@@ -231,7 +244,7 @@ static vita2d_texture *request(const char *url,int prio){
     if(free_slot>=0){
         image_t *im=&g_img[free_slot];snprintf(im->url,sizeof(im->url),"%s",url);
         im->stamp=now;im->prio=prio;im->serial=++g_serial;im->state=IMG_QUEUED;
-    }
+    }else if(prio)g_slot_pressure=1;
     pthread_mutex_unlock(&g_lock);return NULL;
 }
 vita2d_texture *img_get(const char *url){return request(url,1);}
