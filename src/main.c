@@ -26,6 +26,7 @@
 #include <psp2/system_param.h>
 #include <vita2d.h>
 
+#include "../migration_screen.h"
 #include "auth.h"
 #include "http.h"
 #include "images.h"
@@ -1528,6 +1529,7 @@ static void side_open(int i)
 
 int main(void)
 {
+    if(!fork_migration_screen(DATA_DIR,"VTWI00001","TWHV00001","ux0:data/VitaTwitch",NULL)) return 0;
     init_system();
     settings_load();
     for (int t = 0; t < TAB_COUNT; t++)
