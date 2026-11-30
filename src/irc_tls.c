@@ -176,7 +176,7 @@ CURLcode vt_irc_tls_open(vt_irc_tls_t *t,const char *host,unsigned port,
     rc=CURLE_OPERATION_TIMEDOUT;
 fail:
 #ifdef __vita__
-    LOGW("IRC TLS stage=%d curl=%d ssl=%d verify=%ld openssl=%08lX",stage,(int)rc,ssl_error,verify,ERR_peek_last_error());
+    if(rc!=CURLE_ABORTED_BY_CALLBACK)LOGW("IRC TLS stage=%d curl=%d ssl=%d verify=%ld openssl=%08lX",stage,(int)rc,ssl_error,verify,ERR_peek_last_error());
 #else
     (void)stage;(void)ssl_error;(void)verify;
 #endif

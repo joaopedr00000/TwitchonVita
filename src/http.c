@@ -216,7 +216,7 @@ static int native_request(const char *url,const char *body,const char *oauth,int
     }rc=-1;
 done:
     if(rc<0){int se=0;unsigned detail=0;if(req>=0)sceHttpsGetSslError(req,&se,&detail);
-        LOGW("native HTTPS: stage=%d rc=%08X ssl=%08X detail=%08X",stage,(unsigned)rc,(unsigned)se,detail);
+        if(!(abort_flag&&*abort_flag))LOGW("native HTTPS: stage=%d rc=%08X ssl=%08X detail=%08X",stage,(unsigned)rc,(unsigned)se,detail);
         if(!(abort_flag&&*abort_flag))__atomic_store_n(&tls_state,-2,__ATOMIC_RELAXED);
         buf_reset(out);if(out->data)out->data[0]=0;}
     else {LOGI("native HTTPS: HTTP %ld bytes=%u",*status,(unsigned)out->size);if(*status)__atomic_store_n(&tls_state,2,__ATOMIC_RELAXED);}
@@ -225,7 +225,7 @@ done:
     if(http)sceHttpTerm();if(ssl)sceSslTerm();OPENSSL_cleanse(auth,sizeof(auth));OPENSSL_cleanse(chunk,sizeof(chunk));http_native_unlock();
     if(!out->data)buf_append(out,"",0);
 #undef NATIVE
-    return rc<0?-CURLE_SSL_CONNECT_ERROR:0;
+    return rc<0?((abort_flag&&*abort_flag)?-CURLE_ABORTED_BY_CALLBACK:-CURLE_SSL_CONNECT_ERROR):0;
 }
 
 int http_native_read(const char *url,const char *body,const char *oauth,int gql,buf_t *out,long *status,volatile int *abort_flag){

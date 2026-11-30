@@ -52,10 +52,10 @@ int _newlib_heap_size_user = 96 * 1024 * 1024;
 #define AUTO_AUTH_FILE DATA_DIR "/auth.session"
 #define LEGACY_AUTH_FILE DATA_DIR "/auth.txt"
 #define SETTINGS_FILE DATA_DIR "/settings.txt"
-#define LOG_FILE      DATA_DIR "/log-tls-diag03.txt"
-#define LOG_PREV_FILE DATA_DIR "/log-tls-diag03-prev.txt"
-#define DIAG_EXPORT_FILE DATA_DIR "/diagnostics-tls-diag03.txt"
-#define APP_VERSION   "1.34-security-tls-diag03"
+#define LOG_FILE      DATA_DIR "/log-tls-diag04.txt"
+#define LOG_PREV_FILE DATA_DIR "/log-tls-diag04-prev.txt"
+#define DIAG_EXPORT_FILE DATA_DIR "/diagnostics-tls-diag04.txt"
+#define APP_VERSION   "1.34-security-tls-diag04"
 
 #define MAX_ITEMS 100
 
@@ -1863,15 +1863,15 @@ static void privacy_services(void){
         g_external^=1u<<n;net_policy_set_services(g_external);img_clear();settings_save();
     }
 }
-static void diagnostic_marker(void){if(!g_private)LOGW("startup: TwitchonVita 1.34-security-tls-diag03");}
+static void diagnostic_marker(void){if(!g_private)LOGW("startup: TwitchonVita 1.34-security-tls-diag04");}
 static void privacy_logs(void){
     const char *labels[]={privacy_text("Modo diagnóstico","Modo diagnóstico","Diagnostic mode"),privacy_text("Ver fim do log","Ver final del registro","View log tail"),privacy_text("Exportar localmente","Exportar localmente","Export locally"),privacy_text("Apagar logs","Eliminar registros","Delete logs"),vt_tr(VT_I_BACK)};
     for(;;){
         const char *values[]={vt_tr(g_log_diagnostic?VT_I_ON:VT_I_OFF),NULL,NULL,NULL,NULL};
-        int n=privacy_choice("Logs - TLS diag03",labels,values,5);
+        int n=privacy_choice("Logs - TLS diag04",labels,values,5);
         if(n<0||n==4)return;
         if(n==0){g_log_diagnostic=!g_log_diagnostic;log_set_diagnostic(g_log_diagnostic);settings_save();if(g_log_diagnostic&&!g_private)diagnostic_marker();}
-        if(n==1&&!log_is_open()){modal_message(APP_VERSION,privacy_text("Falha ao abrir log-tls-diag03.txt","No se pudo abrir log-tls-diag03.txt","Cannot open log-tls-diag03.txt"));continue;}
+        if(n==1&&!log_is_open()){modal_message(APP_VERSION,privacy_text("Falha ao abrir log-tls-diag04.txt","No se pudo abrir log-tls-diag04.txt","Cannot open log-tls-diag04.txt"));continue;}
         if(n==1){char tail[200];if(log_tail(tail,sizeof(tail))<0||!tail[0])snprintf(tail,sizeof(tail),"%s",privacy_text("Sem registros","Sin registros","No log entries"));modal_message("Logs",tail);}
         if(n==2&&g_private){toast(privacy_text("Exportação desativada no modo privado","Exportación desactivada en modo privado","Export disabled in private mode"));}
         if(n==2&&!g_private){if(!log_is_open()){modal_message(APP_VERSION,privacy_text("Falha ao abrir o log atual","No se pudo abrir el registro actual","Cannot open current log"));continue;}diagnostic_marker();int rc=log_export(DIAG_EXPORT_FILE);modal_message(APP_VERSION,rc==0?DIAG_EXPORT_FILE:privacy_text("Falha ao exportar","Error de exportación","Export failed"));}

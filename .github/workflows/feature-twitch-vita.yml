@@ -89,6 +89,8 @@ jobs:
           /tmp/vt-keyboard-test
           gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/playback_policy_test.c src/playback_policy.c -o /tmp/vt-policy-test
           /tmp/vt-policy-test
+          gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/av_start_test.c -o /tmp/vt-av-start-test
+          /tmp/vt-av-start-test
           gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/seek_burst_test.c -o /tmp/vt-seek-test
           /tmp/vt-seek-test
           gcc -std=c11 -Wall -Wextra -Isrc tests/m3u8_ad_test.c src/m3u8.c -o /tmp/vt-m3u8-ad-test
@@ -213,18 +215,18 @@ jobs:
           print('PASS experimental VitaSDK VPK, version 01.34, title ID, CA bundle and approved artwork')
           PY
           # Verify the compiled executable carries the requested build marker.
-          grep -aFq "1.34-security-tls-diag03" build-ci/VitaTwitch
-          pkg="Twitch-1.34-TLS-diag03-${GITHUB_SHA:0:7}.vpk"
+          grep -aFq "1.34-security-tls-diag04" build-ci/VitaTwitch
+          pkg="Twitch-1.34-TLS-diag04-${GITHUB_SHA:0:7}.vpk"
           cp build-ci/VitaTwitch.vpk "$pkg"
           sha256sum "$pkg" > SHA256SUMS.txt
-          printf "commit=%s\nversion=1.34-security-tls-diag03\n" "$GITHUB_SHA" > BUILD-ID.txt
+          printf "commit=%s\nversion=1.34-security-tls-diag04\n" "$GITHUB_SHA" > BUILD-ID.txt
       - name: Generate dependency inventory and CycloneDX SBOM
         run: python3 scripts/security_sbom.py build-ci/security-inventory sbom.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Twitch-1.34-TLS-diag03-${{ github.sha }}
+          name: Twitch-1.34-TLS-diag04-${{ github.sha }}
           path: |
-            Twitch-1.34-TLS-diag03-*.vpk
+            Twitch-1.34-TLS-diag04-*.vpk
             BUILD-ID.txt
             SHA256SUMS.txt
             ca-bundle.sha256

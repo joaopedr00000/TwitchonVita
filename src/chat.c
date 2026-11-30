@@ -945,7 +945,7 @@ static void *chat_thread(void *argp)
         if(prefer_direct){
             rc=vt_irc_tls_open(&transport.direct,"irc.chat.twitch.tv",6697,&C.stop,irc_delay_ms);
             if(rc==CURLE_OK)LOGI("chat: direct verified OpenSSL transport connected");
-            else LOGW("chat: direct verified OpenSSL failed code=%d",(int)rc);
+            else if(!C.stop&&rc!=CURLE_ABORTED_BY_CALLBACK)LOGW("chat: direct verified OpenSSL failed code=%d",(int)rc);
         }
         /* Preserve the direct error if cURL also fails, rather than hiding
            native socket/TLS diagnostics behind the generic cURL 27. */
@@ -963,7 +963,7 @@ static void *chat_thread(void *argp)
                 curl_easy_setopt(c,CURLOPT_NOPROGRESS,0L);
                 rc=vt_tls_configure(c);
                 if(rc==CURLE_OK)rc=vt_tls_seed()==0?curl_easy_perform(c):CURLE_SSL_CONNECT_ERROR;
-                if(rc!=CURLE_OK){LOGW("chat: verified curl IRC failed code=%d",(int)rc);curl_easy_cleanup(c);transport.curl=NULL;}
+                if(rc!=CURLE_OK){if(!C.stop&&rc!=CURLE_ABORTED_BY_CALLBACK)LOGW("chat: verified curl IRC failed code=%d",(int)rc);curl_easy_cleanup(c);transport.curl=NULL;}
             }else rc=CURLE_OUT_OF_MEMORY;
         }
         if(rc!=CURLE_OK&&!prefer_direct&&!C.stop&&
@@ -971,7 +971,7 @@ static void *chat_thread(void *argp)
             rc==CURLE_PEER_FAILED_VERIFICATION||rc==CURLE_NOT_BUILT_IN||rc==CURLE_UNKNOWN_OPTION||rc==CURLE_OUT_OF_MEMORY)){
             rc=vt_irc_tls_open(&transport.direct,"irc.chat.twitch.tv",6697,&C.stop,irc_delay_ms);
             if(rc==CURLE_OK)LOGI("chat: direct verified OpenSSL fallback connected");
-            else LOGW("chat: direct verified OpenSSL fallback failed code=%d",(int)rc);
+            else if(!C.stop&&rc!=CURLE_ABORTED_BY_CALLBACK)LOGW("chat: direct verified OpenSSL fallback failed code=%d",(int)rc);
         }
         if(rc!=CURLE_OK&&prefer_direct&&direct_error!=CURLE_OK)rc=direct_error;
         if(rc==CURLE_OK&&!C.stop){
@@ -991,7 +991,7 @@ static void *chat_thread(void *argp)
                 if(sceKernelGetProcessTimeWide()-last_rx>400000000ULL)break;
                 sceKernelDelayThread(30000);continue;
             }
-            if(rc!=CURLE_OK||!got)break;
+            if(rc!=CURLE_OK||!got){if(!C.stop)LOGW("chat: IRC receive ended curl=%d bytes=%u",(int)rc,(unsigned)got);break;}
             last_rx=sceKernelGetProcessTimeWide();have+=got;rbuf[have]=0;
             char *start=rbuf,*nl;
             while((nl=strstr(start,"\r\n"))!=NULL){
@@ -1000,9 +1000,9 @@ static void *chat_thread(void *argp)
                     if(!strcmp(line.command,"PING")){char pong[513];snprintf(pong,sizeof(pong),"PONG :%.504s\r\n",line.trailing);if(irc_send(&transport,pong)<0)ok=0;}
                     else if(!strcmp(line.command,"ROOMSTATE")){
                         if(!room_id[0])irc_tag(&line,"room-id",room_id,sizeof(room_id));
-                        if(!join_reported){join_reported=1;backoff=1;set_status(vt_msg("Conectado"));push_system(vt_msg("Conectado al chat"));}
+                        if(!join_reported){join_reported=1;backoff=1;LOGW("chat: IRC channel joined successfully");set_status(vt_msg("Conectado"));push_system(vt_msg("Conectado al chat"));}
                     }else if(!strcmp(line.command,"JOIN")||!strcmp(line.command,"366")){
-                        if(!join_reported){join_reported=1;backoff=1;set_status(vt_msg("Conectado"));push_system(vt_msg("Conectado al chat"));}
+                        if(!join_reported){join_reported=1;backoff=1;LOGW("chat: IRC channel joined successfully");set_status(vt_msg("Conectado"));push_system(vt_msg("Conectado al chat"));}
                         /* Sending is independent of the anonymous JOIN event. */
                     }else if(!strcmp(line.command,"RECONNECT"))ok=0;
                     else if(!strcmp(line.command,"CLEARCHAT")&&!line.has_trailing)push_system(vt_msg("El chat ha sido borrado por un moderador"));

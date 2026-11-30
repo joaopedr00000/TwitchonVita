@@ -25,6 +25,7 @@
 #include "i18n.h"
 #include "ime_utf8.h"
 #include "ime_guard.h"
+#include "av_start.h"
 #include "playback_policy.h"
 #include "task.h"
 #include "twitch.h"
@@ -104,6 +105,9 @@ typedef struct {
     int profile;
     volatile int volume;
     volatile int paused;
+    int recorded;
+    int first_picture; /* release/acquire: first new frame displayed */
+    int audio_seen;    /* release/acquire: valid AAC packet observed */
     int freerun;                /* no audio: clock runs on wall time */
 
     volatile int audio_running;
@@ -130,7 +134,7 @@ static void *audio_thread(void *argp)
     int64_t accum_pts = TS_NOPTS;
 
     int port = -1, rate = 0, chans = 0, current_volume=-1;
-    int lib_init = 0, dec_ok = 0, prebuffer = 1, underflows = 0, audio_errors = 0;
+    int lib_init = 0, dec_ok = 0, prebuffer = 1, underflows = 0, audio_errors = 0, first_output = 1;
     SceAudiodecCtrl ctrl;
     SceAudiodecInfo info;
     uint8_t *es = NULL;
@@ -173,6 +177,7 @@ static void *audio_thread(void *argp)
             continue;
         }
 
+        __atomic_store_n(&pl->audio_seen,1,__ATOMIC_RELEASE);
         if (!dec_ok || ai.sample_rate != rate || ai.channels != chans) {
             if (dec_ok) {
                 sceAudiodecDeleteDecoder(&ctrl);
@@ -268,13 +273,14 @@ static void *audio_thread(void *argp)
 
         int64_t grain_dur = (int64_t)AUDIO_GRAIN * 90000 / rate;
         while (accum_frames >= AUDIO_GRAIN && pl->audio_running) {
-            if(pl->paused){sceKernelDelayThread(10000);continue;}
+            if(vt_av_wait_audio(pl->recorded,__atomic_load_n(&pl->first_picture,__ATOMIC_ACQUIRE),pl->paused)){sceKernelDelayThread(10000);continue;}
             if(current_volume!=pl->volume){
                 current_volume=pl->volume;
                 int v=SCE_AUDIO_VOLUME_0DB*current_volume/100;
                 int vol[2]={v,v};
                 sceAudioOutSetVolume(port,SCE_AUDIO_VOLUME_FLAG_L_CH|SCE_AUDIO_VOLUME_FLAG_R_CH,vol);
             }
+            if(first_output){LOGW("AV startup: first audio pts=%lld picture=%d recorded=%d",(long long)accum_pts,__atomic_load_n(&pl->first_picture,__ATOMIC_ACQUIRE),pl->recorded);first_output=0;}
             sceAudioOutOutput(port, accum);
             pl->audio_buffering = 0;
             /* the previous grain is what is audible right now */
@@ -463,7 +469,7 @@ static void *vdec_thread(void *argp)
     LOGI("startup: video worker entered");
     vdec_t *v = vp->v;
     int skip_to_idr = 0, consecutive_err = 0, first_queue = 1;
-    int elm = DEC_PICS; /* pictures offered per call; 1 if the firmware rejects more */
+    int elm = 1; /* Vita AVC decoder rejects a multi-picture array on tested firmware. */
     if (!v || !vp->pp || vp->nslot < DEC_PICS + 1) {
         snprintf(vp->fatal_msg, sizeof(vp->fatal_msg), "Invalid video pipeline");
         vp->fatal = 1;
@@ -473,17 +479,17 @@ static void *vdec_thread(void *argp)
 
     LOGI("startup: video worker before first lock");
     while (vp->running && !vp->fatal) {
-        /* reserve DEC_PICS free textures (back-pressure when the ring is full) */
+        /* Reserve only the number of textures actually offered to the decoder. */
         int fr[DEC_PICS], nf = 0;
         pthread_mutex_lock(&vp->lock);
-        for (int i = 0; i < vp->nslot && nf < DEC_PICS; i++)
+        for (int i = 0; i < vp->nslot && nf < elm; i++)
             if (vp->slot[i].state == SLOT_FREE)
                 fr[nf++] = i;
-        if (nf == DEC_PICS)
+        if (nf == elm)
             for (int k = 0; k < nf; k++)
                 vp->slot[fr[k]].state = SLOT_DECODING;
         pthread_mutex_unlock(&vp->lock);
-        if (nf < DEC_PICS) {
+        if (nf < elm) {
             sceKernelDelayThread(2000);
             continue;
         }
@@ -547,7 +553,7 @@ static void *vdec_thread(void *argp)
         memset(&au, 0, sizeof(au));
         memset(&arr, 0, sizeof(arr));
         memset(pic, 0, sizeof(pic));
-        for (int k = 0; k < DEC_PICS; k++) {
+        for (int k = 0; k < nf; k++) {
             pic[k].size = sizeof(pic[k]);
             pic[k].frame.pixelType = SCE_AVCDEC_PIXELFORMAT_RGBA8888;
             pic[k].frame.framePitch = v->pitch;
@@ -618,7 +624,7 @@ static void *vdec_thread(void *argp)
         }
 
         pthread_mutex_lock(&vp->lock);
-        for (int k = 0; k < DEC_PICS; k++) {
+        for (int k = 0; k < nf; k++) {
             vslot_t *s = &vp->slot[fr[k]];
             if (k < nout && vp->nready < MAX_SLOTS) {
                 s->pts = pic_pts(&pic[k]);
@@ -1120,6 +1126,7 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
     }
 
     LOGI("startup: HLS thread started; start audio thread");
+    pl->recorded=!!pp->recorded;
     pl->audio_running = 1;
     /* audio on core 2: it must never preempt the drawing thread on core 0 */
     pthread_attr_t audio_attr;
@@ -1503,7 +1510,9 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
             pthread_mutex_unlock(&vp->lock);
             if (!pl->freerun) {
                 int no_audio = pl->audio_failed ||
-                               (clk == TS_NOPTS && pq_count(&pl->aq) == 0 && pq_span(&pl->vq) > 3000 * PTS_PER_MS);
+                               (clk == TS_NOPTS && pq_count(&pl->aq) == 0 &&
+                                (!pp->recorded||!__atomic_load_n(&pl->audio_seen,__ATOMIC_ACQUIRE)) &&
+                                (pq_span(&pl->vq) > 3000 * PTS_PER_MS||pl->hls.finished));
                 if (no_audio && head != TS_NOPTS) {
                     clock_set(&pl->clock, head, INT64_MAX / 2);
                     pl->freerun = 1;
@@ -1519,7 +1528,8 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
 
         /* pick the newest frame that is due; older due ones are dropped */
         int next = -1;
-        if (!pl->paused&&clk != TS_NOPTS) {
+        int startup_picture=vt_av_first_picture(pp->recorded,cur>=0,pl->paused);
+        if (!pl->paused&&(clk != TS_NOPTS||startup_picture)) {
             pthread_mutex_lock(&vp->lock);
             while (vp->nready > 0) {
                 int h = vp->ready[0];
@@ -1527,9 +1537,9 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
                 int64_t d = hp == TS_NOPTS ? 0 : hp - clk;
                 if (d > 5000 * PTS_PER_MS)
                     d = 0; /* broken timestamps: don't stall */
-                if (d > half)
+                if (!startup_picture&&d > half)
                     break; /* not due yet */
-                if (vp->nready > 1) {
+                if (vt_av_drop_due(pp->recorded,cur>=0)&&vp->nready > 1) {
                     int64_t np = vp->slot[vp->ready[1]].pts;
                     if (np != TS_NOPTS && hp != TS_NOPTS && np - clk <= half && np - clk > -5000 * PTS_PER_MS) {
                         /* the following frame is due too: this one is late */
@@ -1575,6 +1585,10 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
             pthread_mutex_unlock(&vp->lock);
             cur = next;
             vp->shown_any = 1;
+            if(!__atomic_load_n(&pl->first_picture,__ATOMIC_RELAXED)){
+                LOGW("AV startup: first picture pts=%lld recorded=%d",(long long)vp->slot[cur].pts,pl->recorded);
+                __atomic_store_n(&pl->first_picture,1,__ATOMIC_RELEASE);
+            }
             if (!first_logged) {
                 LOGI("video: primer frame %dx%d tras %llu ms", vp->slot[cur].w, vp->slot[cur].h,
                      (unsigned long long)(t_end - start_us) / 1000ULL);
@@ -1625,6 +1639,8 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
         pl->audio_running=0;
         draw_view(cur>=0?&vp->slot[cur]:NULL,&view);
     }
+    /* Release audio startup wait before stopping producers or joining workers. */
+    pl->audio_running=0;
     /* teardown: unblock producers first, then stop threads */
     pq_abort(&pl->vq);
     pq_abort(&pl->aq);
