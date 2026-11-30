@@ -1534,12 +1534,12 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
             while (vp->nready > 0) {
                 int h = vp->ready[0];
                 int64_t hp = vp->slot[h].pts;
-                int64_t d = hp == TS_NOPTS ? 0 : hp - clk;
+                int64_t d = hp == TS_NOPTS || clk == TS_NOPTS ? 0 : hp - clk;
                 if (d > 5000 * PTS_PER_MS)
                     d = 0; /* broken timestamps: don't stall */
                 if (!startup_picture&&d > half)
                     break; /* not due yet */
-                if (vt_av_drop_due(pp->recorded,cur>=0)&&vp->nready > 1) {
+                if (clk != TS_NOPTS && vt_av_drop_due(pp->recorded,cur>=0)&&vp->nready > 1) {
                     int64_t np = vp->slot[vp->ready[1]].pts;
                     if (np != TS_NOPTS && hp != TS_NOPTS && np - clk <= half && np - clk > -5000 * PTS_PER_MS) {
                         /* the following frame is due too: this one is late */
