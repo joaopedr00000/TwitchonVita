@@ -43,6 +43,9 @@ def collect(root):
             missing.append(path.relative_to(root).as_posix())
     return present, missing
 
+def fail_walk(error):
+    raise error
+
 def backup(root, dest):
     root = root.resolve(strict=True)
     dest = dest.resolve()
@@ -56,7 +59,7 @@ def backup(root, dest):
         with os.fdopen(fd, "wb") as out:
             with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
                 for source in sources:
-                    for directory, subdirs, names in os.walk(source, followlinks=False):
+                    for directory, subdirs, names in os.walk(source, followlinks=False, onerror=fail_walk):
                         subdirs.sort()
                         names.sort()
                         base = Path(directory)
