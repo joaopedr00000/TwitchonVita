@@ -1,8 +1,8 @@
-# Twitch 1.34 — PS Vita
+# Twitch 1.35 — PS Vita
 
 Unofficial Twitch live-stream client for PS Vita, based on [VitaTwitch by Dexlei](https://github.com/Dexlei/VitaTwitch). MIT license. This fork is not affiliated with Twitch or Sony.
 
-**[Download Twitch 1.34](https://github.com/joaopedr00000/TwitchonVita/releases/latest)**
+**[Download Twitch 1.35](https://github.com/joaopedr00000/TwitchonVita/releases/latest)**
 
 ## Requirements / Requisitos
 
@@ -12,7 +12,7 @@ Unofficial Twitch live-stream client for PS Vita, based on [VitaTwitch by Dexlei
 
 ## Installation / Instalação / Instalación
 
-1. Download `Twitch-1.34.vpk` from Releases.
+1. Download `Twitch-1.35.vpk` from Releases.
 2. Transfer via VitaShell USB/FTP and install with X. The title ID remains `VTWI00001`; it can update an existing compatible installation.
 3. Open the app, sign in via the Twitch activation code if necessary, and select a live channel.
 
@@ -28,15 +28,15 @@ Unofficial Twitch live-stream client for PS Vita, based on [VitaTwitch by Dexlei
 
 ## Português (Brasil)
 
-A versão 1.34 inclui as melhorias da Test 33, com compilação e testes automatizados aprovados; a validação completa no PS Vita ainda está pendente. A LiveArea personalizada está incluída no repositório. Para enviar mensagens no chat, instale o **TLS Fixer** na modalidade Full ou System + certificados atualizados, reinicie o console e, se necessário, saia da conta Twitch e entre novamente para autorizar `user:write:chat`. Pressione R, toque em Escrever ou use SELECT durante uma live.
+A versão 1.35 corrige a conexão do chat, o filtro de categorias, o carregamento de miniaturas e a inicialização de áudio/vídeo em VODs e clipes. A sessão persistente é criptografada e o cofre com senha é opcional. Consulte [as notas da versão](RELEASE-1.35.md) para os testes e limitações.
 
 ## Español
 
-La versión 1.34 incluye las mejoras de Test 33, con compilación y pruebas automatizadas aprobadas; aún requiere validación completa en PS Vita. Para enviar mensajes en el chat instala **TLS Fixer** con Full o System + certificados actualizados, reinicia la consola y vuelve a iniciar sesión si necesitas autorizar `user:write:chat`. Pulsa R, toca Escribir o usa SELECT durante un directo.
+La versión 1.35 corrige la conexión del chat, el filtro de categorías, la carga de miniaturas y el inicio de audio/vídeo en VOD y clips. La sesión persistente se cifra y la bóveda con contraseña es opcional.
 
 ## Security and limitations
 
-The chat send path uses Sony's native HTTPS APIs, verifies the certificate and hostname, validates the issued OAuth token/client/user/scope, and checks Twitch's actual send result. TLS 1.2/1.3 is negotiated by the system provider; no specific negotiated version was measured on the tested console. Anonymous IRC reading and other legacy network paths retain their prior certificate-verification limitations. This is not a claim of complete transport security. OAuth tokens are stored locally in the original auth file. Do not share that file or crash dumps publicly. Some streams may have moderation restrictions, and 720p60 depends on decoding performance. Recorded HLS and experimental direct MP4 clips are supported; clip playback and publication still require hardware validation.
+See [release notes](RELEASE-1.35.md), [privacy policy](PRIVACY.md) and [security documentation](SECURITY.md). This release is not a complete security audit. The VPK has a checksum but no production Ed25519 signature. Do not share credential files or crash dumps.
 
 ## Build
 
@@ -47,11 +47,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 ```
 
-The original decoder architecture is preserved. The custom LiveArea files are versioned with the source. GitHub Actions runs automated regression tests and validates the VPK. The 1.34 release promotes the exact Test 33 CI package. See `RELEASE-1.34.md` and the release checksum. Use the PS system button to leave the app.
+The original decoder architecture is preserved. The custom LiveArea files are versioned with the source. GitHub Actions runs automated regression tests and validates the VPK. The 1.35 release builds the hardware-tested diag04 code with updated version metadata. See `RELEASE-1.35.md` and the release checksum. Use the PS system button to leave the app.
 
 ## Diagnostics
 
-Logs: `ux0:data/VitaTwitch/log.txt` and `log_prev.txt`. Share relevant logs only, never auth.txt.
+Logs: `ux0:data/VitaTwitch/log-tls-diag04.txt` and `log-tls-diag04-prev.txt`. Share relevant logs only, never credential files.
 
 ## Credits and license
 

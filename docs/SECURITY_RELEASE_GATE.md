@@ -14,3 +14,7 @@ This branch produces experimental artifacts only. Do not publish as a stable rel
 Review static-analysis.txt and tracked-text credential scan results. Audit transitive SDK components and historical secrets separately. Playback idle-lock behavior must be tested without losing unrelated settings or resuming a credentialed player after lock. Never treat a passing experimental build as production approval.
 
 Verify normal encrypted login survives a restart on real Vita, verify AppUtil safe-memory accessibility and failure handling, verify password vault conversion removes automatic records, and verify logout deletes both modes. Do not claim hardware-backed key isolation.
+
+## Maintainer-authorized 1.35 exception
+
+The maintainer explicitly requested official publication after confirming category filtering and automatic account restoration. This functional release may publish only after the exact 1.35 commit passes CI and its VPK checksum is verified. The remaining audit, additional hardware scenarios and production signing are disclosed in RELEASE-1.35.md; this exception does not certify the security gate as fully satisfied or authorize future releases automatically.

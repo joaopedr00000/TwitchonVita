@@ -38,3 +38,7 @@
 - Hardware diag02 reports SCE_KERNEL_ERROR_UID_RL_OVERFLOW (8002450D) and OpenSSL SSL_CTX_new malloc failure (140A9041). Experimental diag03 replaces per-object kernel-backed OpenSSL locks with process-memory exclusive locks and atomic refcounts, adds lock concurrency regression tests, releases per-thread OpenSSL resources at task exit, increases the native network arena to 2 MiB, and probes SSL_CTX allocation before workers start. No certificate verification or session encryption is relaxed. Source-level design inspired by the Vita TLS Fixer use of OpenSSL lock wrappers; the implementation here is independent. Physical-device verification remains required.
 
 - diag04: start hardware AVC decoding with one output picture, reserve one texture per decode, hold recorded PCM output until the first new picture is presented, preserve the oldest initial frame, and stop the audio startup wait on teardown. Preserve existing live startup policy. Distinguish cancelled HTTPS/IRC operations from faults and log successful IRC join without user data. Host startup policy test added; actual A/V synchronization requires physical Vita testing.
+
+## 1.35
+
+Official maintenance release of the diag04 code following maintainer confirmation of category filtering and automatic session restoration. Version metadata updated; no new keyboard or playback changes. Full audit and production signing remain pending. See RELEASE-1.35.md.
