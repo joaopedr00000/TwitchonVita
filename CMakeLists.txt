@@ -12,7 +12,7 @@ project(VitaTwitch C)
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "Twitch")
-set(VITA_TITLEID  "VTWI00001")
+set(VITA_TITLEID  "TWHV00001")
 set(VITA_VERSION  "01.33")
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -O2 -std=gnu11")

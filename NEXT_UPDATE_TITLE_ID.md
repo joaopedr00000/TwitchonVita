@@ -1,16 +1,13 @@
-# Pending: next regular update
+# Independent title ID — next regular update
 
-Do not implement, build, deploy or release this migration separately now. Include it in the next normal update before publishing.
+Source ID and data directory changed to `TWHV00001` and `ux0:data/TwitchonVita/`. Old ID `VTWI00001` and legacy data remain untouched. No automatic deletion, uninstall, import or credential transfer.
 
-- Current shared ID(s): `VTWI00001`
-- Proposed new ID(s): `TWHV00001` (verify uniqueness and Vita nine-character format before use).
-- Data separation: ux0:data/VitaTwitch/ → ux0:data/TwitchonVita/
+- [x] Change packaging ID and isolate runtime storage.
+- [x] Update experimental VPK identity check.
+- [x] Provide local full backup tool and instructions.
+- [ ] Verify ID availability in the homebrew ecosystem.
+- [ ] Run host tests and VitaSDK build during the next normal update.
+- [ ] Test backup, fresh sign-in and side-by-side installation on a physical Vita.
+- [ ] Update next release notes; do not overwrite published 1.33 assets.
 
-## Checklist
-- [ ] Audit all production and experimental package IDs, packaging definitions, hardcoded runtime paths, update checks and workflows.
-- [ ] Use independent unique IDs for production and laboratory packages.
-- [ ] Isolate storage, logs, caches and credentials; keep upstream data intact. Offer explicit optional migration of non-sensitive data; require reauthentication where necessary.
-- [ ] Explain in README and release notes that the new ID installs a separate bubble and existing users may need to install the new VPK manually.
-- [ ] Validate the final VPK param.sfo in CI and test coexistence with upstream on physical Vita hardware.
-- [ ] Preserve upstream credits and licenses.
-- [ ] Build and test only as part of the next regular update.
+See [backup instructions](docs/TITLE_ID_BACKUP.md). Historical 1.33 publication scripts and artifacts intentionally retain their original ID and checksums.

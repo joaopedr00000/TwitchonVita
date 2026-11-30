@@ -40,7 +40,7 @@
 
 int _newlib_heap_size_user = 96 * 1024 * 1024;
 
-#define DATA_DIR      "ux0:data/VitaTwitch"
+#define DATA_DIR      "ux0:data/TwitchonVita"
 #define AUTH_FILE     DATA_DIR "/auth.txt"
 #define SETTINGS_FILE DATA_DIR "/settings.txt"
 #define LOG_FILE      DATA_DIR "/log.txt"

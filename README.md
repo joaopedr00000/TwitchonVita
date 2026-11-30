@@ -4,6 +4,10 @@ Unofficial Twitch live-stream client for PS Vita, based on [VitaTwitch by Dexlei
 
 **[Download Twitch 1.33](https://github.com/joaopedr00000/TwitchonVita/releases/latest)**
 
+## Upcoming update — independent installation ID (not released yet)
+
+The current published 1.33 VPK is unchanged and uses `VTWI00001`. The next source build uses `TWHV00001` and `ux0:data/TwitchonVita/`, leaving the old app and its data untouched. It installs as a separate bubble. No automatic uninstall or credential migration is performed. Before installing, back up the old installation and data using [the local backup tool](docs/TITLE_ID_BACKUP.md). Sign in again in the new app. Do not overwrite or remove the old installation.
+
 ## Requirements / Requisitos
 
 - PS Vita with HENkaku/Ensō and VitaShell; working internet connection.
@@ -51,7 +55,7 @@ The original decoder architecture is preserved. The custom LiveArea files are ve
 
 ## Diagnostics
 
-Logs: `ux0:data/VitaTwitch/log.txt` and `log_prev.txt`. Share relevant logs only, never auth.txt.
+Logs: published 1.33: `ux0:data/VitaTwitch/log.txt`; next source build: `ux0:data/TwitchonVita/log.txt`. Both retain `log_prev.txt`. Share relevant logs only, never auth.txt.
 
 ## Credits and license
 

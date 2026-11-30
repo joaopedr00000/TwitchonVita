@@ -1,7 +1,7 @@
 #ifndef VT_LOG_H
 #define VT_LOG_H
 
-/* Diagnostic log: ux0:data/VitaTwitch/log.txt (the previous run is kept as
+/* Diagnostic log: ux0:data/TwitchonVita/log.txt (the previous run is kept as
  * log_prev.txt). Each line is flushed at once so it survives a crash.
  * Never pass tokens or full URLs with query strings: use log_url(). */
 
