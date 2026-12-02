@@ -86,6 +86,12 @@ static int g_auth_checking;
 static char g_pref_quality[32];
 static char g_search[64];
 static int g_chat_on = 1;
+static int g_cinema;
+#define HISTORY_MAX 24
+#define HISTORY_FILE DATA_DIR "/history.txt"
+static char g_history[HISTORY_MAX][64];static int g_history_n,g_history_enabled;
+static char g_translation_url[256],g_translation_target[16]="en";
+static int translation_enabled;
 /* 0 = automatic UI language, 1 = all, then explicit broadcast languages. */
 static const char *const region_codes[]={"AUTO","","PT","EN","ES","FR","DE","IT","RU","JA","KO","ZH","ZH_HK","ID","TL","NL","PL","TR","UK","SV","AR","TH","VI","OTHER"};
 static const char *const region_names[]={"Auto","ALL","Português","English","Español","Français","Deutsch","Italiano","Русский","日本語","한국어","中文","中文 (香港)","Bahasa Indonesia","Filipino","Nederlands","Polski","Türkçe","Українська","Svenska","العربية","ไทย","Tiếng Việt","OTHER"};
@@ -288,7 +294,9 @@ static void settings_load(void)
         else if (!strncmp(line, "search=", 7))
             g_search[0]=0;
         else if (!strncmp(line, "chat=", 5))
-            g_chat_on = atoi(line + 5) != 0;
+            {int c=atoi(line+5);g_chat_on=c>=0&&c<=2?c:1;}
+        else if(!strncmp(line,"history=",8))g_history_enabled=atoi(line+8)!=0;
+        else if(!strncmp(line,"translation=",12))translation_enabled=atoi(line+12)!=0;
         else if (!strncmp(line, "lang=", 5))
             vt_lang_set_code(line + 5);
         else if (!strncmp(line,"region=",7)) {for(int i=0;i<REGION_COUNT;i++)if(!strcmp(line+7,region_codes[i])){g_region=i;break;}}
@@ -323,6 +331,7 @@ static void settings_save(void)
             vt_lang_code(vt_lang_current()), ui_touch_enabled());
     fprintf(f,"profile=%d\nauto_quality=%d\ndiag=%d\nvolume=%d\nremember=%d\n",g_profile,g_auto_quality,g_diag,g_volume,g_remember);
     fprintf(f,"region=%s\nquality_flow=3\ntv_layout=%d\nfollowing_filter=%d\n",region_codes[g_region],g_tv_layout,g_follow_offline);
+    fprintf(f,"history=%d\ntranslation=%d\n",g_history_enabled,translation_enabled);
     fprintf(f,"private=%d\nexternal=%u\nlog_diagnostic=%d\nlock_minutes=%d\npersist_session=%d\n",g_private,g_external,g_log_diagnostic,g_lock_minutes,g_persist_session);
     fclose(f);
 }
@@ -973,7 +982,7 @@ static void draw_home(void)
             int idx=home_index(tb,i);if(idx<0)continue;
             home_rect_t r=home_rect(i);r.y+=top-(int)tb->scroll;
             if(r.y+r.h<=top||r.y>=FOOTER_Y){
-                if(r.y+r.h>=top-BLOCK_H&&r.y<=FOOTER_Y+BLOCK_H&&tb->items[idx].live)img_prefetch(tb->items[idx].preview);
+                if(r.y+r.h>=top-180&&r.y<=FOOTER_Y+180&&tb->items[idx].live)img_prefetch(tb->items[idx].preview);
                 continue;
             }
             draw_card(&tb->items[idx],r,g_side_focus<0&&idx==tb->sel);
@@ -1314,6 +1323,80 @@ static void own_profile(void);
 static void channel_full_profile(const twitch_stream_t *channel,int own,int return_to_live);
 static m3u8_preview_t live_capture;
 static void clip_dialog(const char *login,const twitch_media_t *v,int pos,const m3u8_variant_t *quality,const m3u8_preview_t *snapshot);
+
+static int translation_endpoint_valid(const char *url){
+    if(strncmp(url,"https://",8)||strlen(url)>=sizeof(g_translation_url))return 0;
+    const char *h=url+8,*slash=strchr(h,'/');
+    if(!slash||strcmp(slash,"/translate")||slash==h||slash-h>253||*h=='.'||slash[-1]=='.')return 0;
+    for(const char *s=h;s<slash;s++){if(!((*s>='a'&&*s<='z')||(*s>='0'&&*s<='9')||*s=='-'||*s=='.'))return 0;if(*s=='.'&&s>h&&s[-1]=='.')return 0;}
+    return 1;
+}
+static void translation_config_load(void){
+    FILE *f=fopen(DATA_DIR "/translation.txt","r");if(!f)return;
+    char line[320];
+    if(fgets(line,sizeof(line),f)){line[strcspn(line,"\r\n")]=0;if(translation_endpoint_valid(line))snprintf(g_translation_url,sizeof(g_translation_url),"%s",line);}
+    if(fgets(line,sizeof(line),f)){line[strcspn(line,"\r\n")]=0;size_t n=strlen(line);if(n>=2&&n<sizeof(g_translation_target)&&strspn(line,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-")==n)snprintf(g_translation_target,sizeof(g_translation_target),"%s",line);}
+    fclose(f);
+}
+static void history_load(void){
+    if(g_private||!g_history_enabled)return;
+    FILE *f=fopen(HISTORY_FILE,"r");if(!f)return;
+    char line[128],login[64];
+    while(g_history_n<HISTORY_MAX&&fgets(line,sizeof(line),f)){
+        line[strcspn(line,"\r\n")]=0;
+        if(twitch_sanitize_login(line,login,sizeof(login))>0&&!strcmp(line,login))
+            snprintf(g_history[g_history_n++],64,"%s",login);
+    }
+    fclose(f);
+}
+static void history_write(void){
+    FILE *f=fopen(HISTORY_FILE ".tmp","w");if(!f)return;
+    int ok=1;
+    for(int i=0;i<g_history_n;i++)if(fprintf(f,"%s\n",g_history[i])<0)ok=0;
+    if(fclose(f)!=0)ok=0;
+    if(ok){if(sceIoRename(HISTORY_FILE ".tmp",HISTORY_FILE)<0){sceIoRemove(HISTORY_FILE);sceIoRename(HISTORY_FILE ".tmp",HISTORY_FILE);}}
+    else sceIoRemove(HISTORY_FILE ".tmp");
+}
+static void history_add(const char *s){
+    if(g_private||!g_history_enabled)return;
+    char login[64];if(twitch_sanitize_login(s,login,sizeof(login))<=0)return;
+    int at=0;while(at<g_history_n&&strcmp(g_history[at],login))at++;
+    if(at==g_history_n&&g_history_n<HISTORY_MAX)g_history_n++;
+    if(at>=HISTORY_MAX)at=HISTORY_MAX-1;
+    for(int i=at;i>0;i--)memcpy(g_history[i],g_history[i-1],64);
+    snprintf(g_history[0],64,"%s",login);history_write();
+}
+static void history_screen(void){
+    if(g_private){toast("History disabled in private mode");return;}
+    int sel=0;const int x=180,y=42,w=600,h=460,row=44,vis=8;
+    for(;;){
+        ui_input_poll(&g_in);
+        if(g_in.pressed&(g_btn_back|SCE_CTRL_SELECT))return;
+        if(g_in.pressed&SCE_CTRL_TRIANGLE){g_history_n=0;sceIoRemove(HISTORY_FILE);sceIoRemove(HISTORY_FILE ".tmp");sel=0;}
+        if(g_in.pressed&SCE_CTRL_SQUARE){g_history_enabled=!g_history_enabled;if(!g_history_enabled){g_history_n=0;sceIoRemove(HISTORY_FILE);sceIoRemove(HISTORY_FILE ".tmp");}settings_save();}
+        if(g_history_n){
+            if(g_in.pressed&SCE_CTRL_UP)sel=(sel+g_history_n-1)%g_history_n;
+            if(g_in.pressed&SCE_CTRL_DOWN)sel=(sel+1)%g_history_n;
+        }
+        int first=sel>=vis?sel-vis+1:0,choose=!!(g_in.pressed&g_btn_ok);
+        if(g_in.touch_tap){
+            if(ui_touch_hit(&g_in,x+18,y+h-40,270,32)){g_history_enabled=!g_history_enabled;if(!g_history_enabled){g_history_n=0;sceIoRemove(HISTORY_FILE);sceIoRemove(HISTORY_FILE ".tmp");}settings_save();sel=0;}
+            else if(ui_touch_hit(&g_in,x+310,y+h-40,270,32)){g_history_n=0;sceIoRemove(HISTORY_FILE);sceIoRemove(HISTORY_FILE ".tmp");sel=0;}
+            else for(int i=0;i<vis&&first+i<g_history_n;i++)if(ui_touch_hit(&g_in,x+18,y+52+i*row,w-36,row-3)){sel=first+i;choose=1;break;}
+        }
+        if(choose&&g_history_n){char login[64];snprintf(login,sizeof(login),"%s",g_history[sel]);play_channel(login,login,NULL,-1);return;}
+        frame_begin();draw_home();int bx,by;draw_modal_box(w,h,&bx,&by);
+        ui_text_fit(x+20,y+34,w-40,C_WHITE,1.15f,"Watch history (local)");
+        for(int i=0;i<vis&&first+i<g_history_n;i++){
+            int yy=y+52+i*row;vita2d_draw_rectangle(x+18,yy,w-36,row-3,first+i==sel?CLASSIC_PURPLE:CLASSIC_TILE);
+            ui_text_fit(x+30,yy+27,w-60,C_WHITE,0.95f,g_history[first+i]);
+        }
+        if(!g_history_n)ui_text_center(x+w/2,y+h/2,C_GREY,0.95f,g_history_enabled?"No recent channels":"History is disabled");
+        ui_text_fit(x+24,y+h-17,260,C_WHITE,0.9f,g_history_enabled?"Square: disable history":"Square: enable history");
+        ui_text_fit(x+316,y+h-17,260,C_WHITE,0.9f,"Triangle: clear");
+        frame_end();
+    }
+}
 static void play_selected(void)
 {
     static char err[256];
@@ -1341,7 +1424,8 @@ static void play_selected(void)
             break;
         }
     }
-    int retries=0, reductions=0, r=0, ad_switched=0;
+    int retries=0, reductions=0, r=0, ad_switched=0, upgrades=0,history_saved=0;
+    g_cinema=0;
     int requested=-1,rollback=-1,manual=0;
     static char ad_backup[M3U8_URL_MAX];
     ad_backup[0]=0;
@@ -1370,10 +1454,12 @@ static void play_selected(void)
     pp.viewer_count = &play_viewers;
     pp.variants=play_list;pp.variant_count=play_count;pp.variant_current=sel;
     requested=-1;pp.variant_requested=&requested;
-    pp.profile=g_profile;pp.auto_quality=g_auto_quality&&!manual;
+    pp.audio_only=play_list[sel]->audio_only;pp.cinema=&g_cinema;
+    pp.translation_url=!g_private&&translation_enabled?g_translation_url:NULL;pp.translation_target=g_translation_target;
+    pp.profile=g_profile;pp.auto_quality=g_auto_quality&&!manual&&!pp.audio_only;pp.allow_upgrade=!reductions&&upgrades<2;
     pp.has_lower=vt_profile_lower(play_list,play_count,play_list[sel])>=0;
     pp.diagnostics=g_diag;pp.volume=&g_volume;
-    pp.ad_backup_url=ad_switched?NULL:ad_backup;pp.live_capture=&live_capture;
+    pp.ad_backup_url=ad_switched||pp.audio_only?NULL:ad_backup;pp.live_capture=pp.audio_only?NULL:&live_capture;
     LOGI("startup: selected %s %s %dx%d %.0f fps", login, pp.quality, pp.width, pp.height, pp.fps);
     scePowerSetArmClockFrequency(vt_profile_clock(g_profile,pp.height,pp.fps));
     LOGI("startup: entering player");
@@ -1384,6 +1470,8 @@ static void play_selected(void)
     scePowerSetArmClockFrequency(333);
     settings_save();
     if(g_logged&&!g_auth_checking&&persist_current()<0)LOGW("session: encrypted persistence unavailable");
+    if(!history_saved&&elapsed>=10000000ULL&&r!=PLAYER_SECURITY_LOCK){history_add(login);history_saved=1;}
+    if(r==PLAYER_HIGHER_QUALITY&&requested>=0&&requested<play_count&&requested!=sel){rollback=sel;sel=requested;upgrades++;ad_switched=0;ad_backup[0]=0;continue;}
     if(r==PLAYER_CREATE_CLIP){clip_dialog(login,NULL,0,play_list[sel],&live_capture);r=PLAYER_RECONNECT;retries=0;}
     if(r==PLAYER_CHANNEL_VIDEOS||r==PLAYER_FULL_PROFILE){twitch_stream_t channel={0};snprintf(channel.login,sizeof(channel.login),"%s",login);snprintf(channel.display,sizeof(channel.display),"%s",display);snprintf(channel.avatar,sizeof(channel.avatar),"%s",channel_avatar);channel.live=1;channel.viewers=play_viewers;snprintf(channel.title,sizeof(channel.title),"%s",clean_title);if(r==PLAYER_FULL_PROFILE)channel_full_profile(&channel,0,1);else recordings_screen(&channel);r=PLAYER_RECONNECT;retries=0;}
     if(r==PLAYER_CHANGE_QUALITY&&requested>=0&&requested<play_count&&requested!=sel){
@@ -1426,11 +1514,13 @@ static void play_selected(void)
     play_count=0;
     for(int i=0;i<play_job.n;i++)if(!play_job.v[i].audio_only&&play_job.v[i].height>0&&play_job.v[i].height<=720)play_list[play_count++]=&play_job.v[i];
     if(!play_count)for(int i=0;i<play_job.n;i++)if(!play_job.v[i].audio_only&&play_job.v[i].height>0&&play_job.v[i].height<=1080)play_list[play_count++]=&play_job.v[i];
+    for(int i=0;i<play_job.n;i++)if(play_job.v[i].audio_only)play_list[play_count++]=&play_job.v[i];
     if(!play_count){snprintf(err,sizeof(err),"%s",vt_msg("El stream no tiene calidades de video compatibles."));r=-1;break;}
     sel=-1;
     if(lower)sel=vt_profile_lower(play_list,play_count,&previous);
     else for(int i=0;i<play_count;i++)if(!strcmp(wanted,play_list[i]->name)){sel=i;break;}
-    if(sel<0&&!lower)sel=vt_profile_pick(play_list,play_count,g_profile);
+    if(sel<0&&!lower&&previous.audio_only)for(int i=0;i<play_count;i++)if(play_list[i]->audio_only){sel=i;break;}
+    if(sel<0&&!lower&&!previous.audio_only)sel=vt_profile_pick(play_list,play_count,g_profile);
     if(sel<0){snprintf(err,sizeof(err),"%s",vt_msg("Reproduccion detenida"));r=-1;break;}
     }
     ui_input_poll(&g_in);
@@ -1457,7 +1547,7 @@ static void quality_draw(void)
         char info[96];
         vita2d_draw_rectangle(x+16,ry,w-32,row-4,i==play_sel?C_PURPLE:C_PANEL);
         ui_text_fit(x+28,ry+29,136,C_WHITE,0.98f,play_list[i]->name);
-        snprintf(info,sizeof(info),"%dx%d / %.0f fps",play_list[i]->width,play_list[i]->height,play_list[i]->fps);
+        if(play_list[i]->audio_only)snprintf(info,sizeof(info),"Audio only");else snprintf(info,sizeof(info),"%dx%d / %.0f fps",play_list[i]->width,play_list[i]->height,play_list[i]->fps);
         ui_text_fit(x+176,ry+29,w-200,C_WHITE,0.82f,info);
     }
     vita2d_draw_rectangle(x+16,y+h-53,w/2-24,43,C_PANEL2);
@@ -1500,6 +1590,7 @@ static void play_tick(void)
                     if(!play_job.v[i].audio_only&&play_job.v[i].height>0&&play_job.v[i].height<=1080)
                         play_list[play_count++]=&play_job.v[i];
             }
+            for(int i=0;i<play_job.n;i++)if(play_job.v[i].audio_only)play_list[play_count++]=&play_job.v[i];
             if(!play_count){play_state=PLAY_IDLE;toast(vt_msg("El stream no tiene calidades de video compatibles."));return;}
             play_sel=vt_profile_pick(play_list,play_count,g_profile);
             if(play_sel<0||play_sel>=play_count)play_sel=0;
@@ -1948,11 +2039,13 @@ static const char *setting_label(int id){
     case 15:return privacy_text("Serviços externos","Servicios externos","External services");
     case 16:return privacy_text("Logs e diagnóstico","Registros y diagnóstico","Logs and diagnostics");
     case 17:return privacy_text("Sessão e cofre","Sesión y bóveda","Session and vault");
+    case 18:return privacy_text("Histórico de lives","Historial de directos","Watch history");
+    case 19:return privacy_text("Tradução do chat","Traducción del chat","Chat translation");
     default:return vt_tr(VT_I_BACK);}
 }
 static void setting_action(int id){
     switch(id){
-    case 1:language_screen();break;case 2:ui_touch_enable(!ui_touch_enabled());break;case 3:g_chat_on=!g_chat_on;break;
+    case 1:language_screen();break;case 2:ui_touch_enable(!ui_touch_enabled());break;case 3:g_chat_on=(g_chat_on+1)%3;break;
     case 4:img_clear();toast(vt_msg("Thumbnail cache cleared"));break;
     case 5:modal_message("VitaTwitch — Credits",vt_lang_current()==2?"Original: Dexlei. Dono e mantenedor do fork: joaopedr00000 (GitHub). Apaixonado por consoles portáteis, adoro contribuir com a comunidade.":vt_lang_current()==1?"Original: Dexlei. Dueño y mantenedor del fork: joaopedr00000 (GitHub). Me apasionan las consolas portátiles y contribuir a la comunidad.":"Original: Dexlei. Fork owner and maintainer: joaopedr00000 (GitHub). I love handheld consoles and contributing to the community.");break;
     case 6:g_profile=(g_profile+1)%VT_PROFILE_COUNT;break;case 7:g_auto_quality=!g_auto_quality;break;case 8:g_diag=!g_diag;break;
@@ -1964,12 +2057,14 @@ static void setting_action(int id){
     case 15:privacy_services();break;
     case 16:privacy_logs();break;
     case 17:privacy_session();break;
+    case 18:history_screen();break;
+    case 19:if(g_private)toast("Translation disabled in private mode");else if(translation_enabled)translation_enabled=0;else if(!g_translation_url[0])modal_message("Chat translation","Configure translation.txt; see the lab guide.");else if(privacy_confirm("Send selected chat text to your configured HTTPS translation service?"))translation_enabled=1;break;
     case 11:g_tv_layout=!g_tv_layout;g_tv_home=1;g_tv_nav=0;g_tv_nav_focus=0;g_side_focus=-1;g_game_filter[0]=g_game_id[0]=g_game_slug[0]=0;g_tabs[g_tab].scroll=0;break;
     }settings_save();
 }
 static void extras_menu(void){
-    static const int ids[4][7]={{3,6,7,8,10,0,0},{1,2,11,0,0,0,0},{13,9,14,15,16,17,12},{4,5,0,0,0,0,0}};
-    static const int counts[]={6,4,7,3};
+    static const int ids[4][7]={{3,6,7,8,10,18,0},{1,2,11,0,0,0,0},{13,9,14,15,16,17,12},{4,5,19,0,0,0,0}};
+    static const int counts[]={7,4,7,4};
     int group=-1,sel=0,armed=0;
     for(;;){
         int n=group<0?5:counts[group],x=130,y=58,w=700,h=420,row=49;
@@ -1980,7 +2075,7 @@ static void extras_menu(void){
         int choose=armed&&(b&g_btn_ok);
         for(int i=0;i<n;i++)if(armed&&ui_touch_hit(&g_in,x+20,y+70+i*row,w-40,row-4)){sel=i;choose=1;break;}
         if(choose){armed=0;if(group<0){if(sel==4)return;group=sel;sel=0;continue;}
-            int id=ids[group][sel];if(!id){sel=group;group=-1;continue;}setting_action(id);}
+            int id=ids[group][sel];if(!id){sel=group;group=-1;continue;}setting_action(id);if(play_state!=PLAY_IDLE)return;}
         frame_begin();draw_home();int ox,oy;draw_modal_box(w,h,&ox,&oy);
         ui_text_fit(x+24,y+42,w-48,C_WHITE,1.2f,group<0?vt_tr(VT_I_SETTINGS):setting_group(group));
         if(group<0)ui_text_fit(x+24,y+h-12,w-48,C_GREY,.75f,APP_VERSION);
@@ -1992,7 +2087,8 @@ static void extras_menu(void){
             if(id==1)value=vt_lang_name(vt_lang_current());if(id==6)value=vt_opt((vt_option_id)(VT_O_ECONOMY+g_profile));if(id==10)value=region_label(g_region);
             if(id==11)value=g_tv_layout?"TV":"Handheld";
             if(id==14)value=vt_tr(g_private?VT_I_ON:VT_I_OFF);
-            if(id==2||id==3||id==7||id==8||id==9){int on=id==2?ui_touch_enabled():id==3?g_chat_on:id==7?g_auto_quality:id==8?g_diag:(g_persist_session||vault_exists(AUTH_FILE));value=vt_tr(on?VT_I_ON:VT_I_OFF);}
+            if(id==2||id==3||id==7||id==8||id==9){int on=id==2?ui_touch_enabled():id==3?g_chat_on:id==7?g_auto_quality:id==8?g_diag:(g_persist_session||vault_exists(AUTH_FILE));value=id==3&&g_chat_on==2?"Overlay":vt_tr(on?VT_I_ON:VT_I_OFF);}
+            if(id==19)value=vt_tr(!g_private&&translation_enabled?VT_I_ON:VT_I_OFF);
             if(value)ui_text_fit(x+w-210,yy+29,170,C_GREY,.9f,value);
         }
         frame_end();
@@ -2814,8 +2910,9 @@ static int category_fav_toggle(const char *id){if(g_private||!id||!*id)return -1
 static void privacy_delete_all(void){
     account_clear(1);
     for(int t=0;t<TAB_COUNT;t++){if(g_tabs[t].busy){task_cancel(&g_tabs[t].task);task_wait(&g_tabs[t].task);g_tabs[t].busy=0;}g_tabs[t].count=0;}
-    const char *paths[]={SAVED_FILE,SAVED_FILE ".tmp",SAVED_FILE ".bak",MEDIA_FILE,MEDIA_FILE ".tmp",MEDIA_FILE ".bak",CATEGORY_FAV_FILE,CATEGORY_FAV_FILE ".tmp",SETTINGS_FILE,DATA_DIR "/diagnostics.txt",DATA_DIR "/diagnostics.txt.tmp",DATA_DIR "/log.txt",DATA_DIR "/log_prev.txt",DIAG_EXPORT_FILE,DIAG_EXPORT_FILE ".tmp"};
+    const char *paths[]={HISTORY_FILE,HISTORY_FILE ".tmp",DATA_DIR "/translation.txt",SAVED_FILE,SAVED_FILE ".tmp",SAVED_FILE ".bak",MEDIA_FILE,MEDIA_FILE ".tmp",MEDIA_FILE ".bak",CATEGORY_FAV_FILE,CATEGORY_FAV_FILE ".tmp",SETTINGS_FILE,DATA_DIR "/diagnostics.txt",DATA_DIR "/diagnostics.txt.tmp",DATA_DIR "/log.txt",DATA_DIR "/log_prev.txt",DIAG_EXPORT_FILE,DIAG_EXPORT_FILE ".tmp"};
     for(unsigned i=0;i<sizeof(paths)/sizeof(paths[0]);i++)sceIoRemove(paths[i]);
+    g_history_n=g_history_enabled=translation_enabled=0;memset(g_history,0,sizeof(g_history));memset(g_translation_url,0,sizeof(g_translation_url));
     saved_n=local_live_n=media_saved_n=category_fav_n=0;media_loaded=1;
     secure_storage_wipe(saved_channels,sizeof(saved_channels));secure_storage_wipe(saved_work,sizeof(saved_work));secure_storage_wipe(local_live,sizeof(local_live));secure_storage_wipe(media_saved,sizeof(media_saved));secure_storage_wipe(category_favs,sizeof(category_favs));
     log_clear();img_clear();
@@ -2999,7 +3096,7 @@ static void tv_input(void){
 int main(void)
 {
     init_system();
-    settings_load();saved_load();
+    settings_load();saved_load();history_load();translation_config_load();
     net_policy_set_services(g_external);log_set_diagnostic(g_log_diagnostic);log_set_private(g_private);if(g_private)g_remember=0;
     diagnostic_marker();
     if(!g_private&&!log_is_open())toast(privacy_text("Não foi possível abrir o novo log","No se pudo abrir el nuevo registro","Could not open new log"));

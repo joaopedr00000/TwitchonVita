@@ -1,7 +1,7 @@
-name: Twitch 1.35 — tests, build and authorized release
+name: Twitch 1.35 — player experience experimental build (no release)
 on:
   push:
-    branches: ['release/v1.35']
+    branches: ['features/player-experience-v135']
   workflow_dispatch:
 permissions:
   contents: read
@@ -89,6 +89,8 @@ jobs:
           /tmp/vt-keyboard-test
           gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/playback_policy_test.c src/playback_policy.c -o /tmp/vt-policy-test
           /tmp/vt-policy-test
+          gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/adaptive_upgrade_test.c src/playback_policy.c -o /tmp/vt-upgrade-test
+          /tmp/vt-upgrade-test
           gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/av_start_test.c -o /tmp/vt-av-start-test
           /tmp/vt-av-start-test
           gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/seek_burst_test.c -o /tmp/vt-seek-test
@@ -216,7 +218,7 @@ jobs:
           PY
           # Verify the compiled executable carries the requested build marker.
           grep -aFq "startup: TwitchonVita 1.35" build-ci/VitaTwitch
-          pkg="Twitch-1.35.vpk"
+          pkg="Twitch-1.35-PlayerLab.vpk"
           cp build-ci/VitaTwitch.vpk "$pkg"
           sha256sum "$pkg" > SHA256SUMS.txt
           printf "commit=%s\nversion=1.35\n" "$GITHUB_SHA" > BUILD-ID.txt
@@ -224,9 +226,9 @@ jobs:
         run: python3 scripts/security_sbom.py build-ci/security-inventory sbom.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Twitch-1.35-${{ github.sha }}
+          name: Twitch-1.35-PlayerLab-${{ github.sha }}
           path: |
-            Twitch-1.35.vpk
+            Twitch-1.35-PlayerLab.vpk
             BUILD-ID.txt
             SHA256SUMS.txt
             ca-bundle.sha256
@@ -236,49 +238,3 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  publish-v135:
-    needs: [host-unit-tests, vita-sdk-vpk]
-    if: github.repository == 'joaopedr00000/TwitchonVita' && github.ref == 'refs/heads/release/v1.35'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: Twitch-1.35-${{ github.sha }}
-          path: dist
-      - name: Verify exact package and publish official release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          grep -Fx "commit=$GITHUB_SHA" dist/BUILD-ID.txt
-          grep -Fx 'version=1.35' dist/BUILD-ID.txt
-          (cd dist && sha256sum -c SHA256SUMS.txt)
-          python3 - <<'PY'
-          import zipfile
-          with zipfile.ZipFile('dist/Twitch-1.35.vpk') as z:
-              assert z.testzip() is None
-              sfo=z.read('sce_sys/param.sfo')
-              assert b'01.35' in sfo and b'VTWI00001' in sfo
-              assert 'eboot.bin' in z.namelist()
-          PY
-          (cd dist && sha256sum Twitch-1.35.vpk > SHA256SUMS-release.txt)
-          actual="$(sha256sum dist/Twitch-1.35.vpk | cut -d ' ' -f 1)"
-          printf '\nBuild commit: `%s`\n\nSHA-256: `%s`\n' "$GITHUB_SHA" "$actual" >> RELEASE-1.35.md
-          if ! gh release view v1.35 --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release create v1.35 --repo "$GH_REPO" --target "$GITHUB_SHA" --title "Twitch 1.35" --notes-file RELEASE-1.35.md --draft
-          fi
-          test "$(gh release view v1.35 --repo "$GH_REPO" --json isDraft --jq '.isDraft')" = true
-          gh release upload v1.35 dist/Twitch-1.35.vpk dist/SHA256SUMS-release.txt dist/BUILD-ID.txt dist/ca-bundle.sha256 dist/sbom.cdx.json --repo "$GH_REPO" --clobber
-          release_id="$(gh api "repos/$GH_REPO/releases" --paginate --jq '.[] | select(.tag_name=="v1.35" and .draft==true) | .id')"
-          test -n "$release_id"
-          remote="$(gh api "repos/$GH_REPO/releases/$release_id" --jq '.assets[] | select(.name=="Twitch-1.35.vpk") | .digest')"
-          test "$remote" = "sha256:$actual"
-          gh release edit v1.35 --repo "$GH_REPO" --draft=false --prerelease=false --latest --notes-file RELEASE-1.35.md
-          gh release view v1.35 --repo "$GH_REPO" --json url,tagName,isDraft,isPrerelease,assets

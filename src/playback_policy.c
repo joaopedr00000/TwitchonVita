@@ -40,3 +40,17 @@ int vt_profile_lower(m3u8_variant_t *const *list,int n,const m3u8_variant_t *cur
     }
     return pick;
 }
+
+/* Require 50% throughput headroom; only choose the next rung, never audio. */
+int vt_profile_higher(m3u8_variant_t *const *list,int n,const m3u8_variant_t *current,unsigned kbps,int profile) {
+    if(!current || current->audio_only || current->bandwidth<=0 || !kbps)return -1;
+    long best=LONG_MAX;int pick=-1;
+    int max_h=profile==VT_PROFILE_ECO?480:720;
+    for(int i=0;i<n;i++){
+        const m3u8_variant_t *v=list[i];
+        if(!v||v->audio_only||v->height<current->height||v->height>max_h||v->bandwidth<=current->bandwidth)continue;
+        if((double)v->bandwidth*1.5>(double)kbps*1000.0)continue;
+        if(v->bandwidth<best){best=v->bandwidth;pick=i;}
+    }
+    return pick;
+}

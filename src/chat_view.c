@@ -128,13 +128,13 @@ static void draw_msg(chat_msg_t *m, int x0, int y0, int w, vita2d_pgf *f)
     }
 }
 
-static void render_panel(int x, int y, int w, int h, vita2d_pgf *f, const char *channel)
+static void render_panel(int x, int y, int w, int h, vita2d_pgf *f, const char *channel, int overlay)
 {
     char status[96], title[96];
     int inner = w - 2 * PAD;
 
-    vita2d_draw_rectangle(x, y, w, h, COL_BG);
-    vita2d_draw_rectangle(x, y, w, HEADER, COL_HEADER);
+    vita2d_draw_rectangle(x, y, w, h, overlay ? 0x98141014u : COL_BG);
+    vita2d_draw_rectangle(x, y, w, HEADER, overlay ? 0xB01F1A1Fu : COL_HEADER);
     snprintf(title, sizeof(title), vt_msg("Chat de %s"), channel ? channel : "");
     ui_text_fit(x+PAD,y+24,inner,COL_TEXT,1.0f,title);
     chat_status(status, sizeof(status));
@@ -200,7 +200,7 @@ void chat_view_update(int w, int h, vita2d_pgf *f, const char *channel)
     g_last_render = now;
 
     vita2d_start_drawing_advanced(g_rt, 0);
-    render_panel(0, 0, w, h, f, channel);
+    render_panel(0, 0, w, h, f, channel, 0);
     vita2d_end_drawing();
     /* the frame's scene resets vita2d's vertex pool: the GPU must be done */
     vita2d_wait_rendering_done();
@@ -214,7 +214,7 @@ void chat_view_draw(int x, int y)
     if (g_rt && !g_rt_failed)
         vita2d_draw_texture_part(g_rt, x, y, 0, 0, g_w, g_h);
     else if (g_font)
-        render_panel(x, y, g_w, g_h, g_font, g_channel); /* fallback */
+        render_panel(x, y, g_w, g_h, g_font, g_channel, 0); /* fallback */
 }
 
 void chat_view_free(void)
@@ -229,3 +229,5 @@ void chat_view_free(void)
 
 int chat_view_renders(void) { return g_renders; }
 int chat_view_avg_ms_x10(void) { return g_renders ? (int)(g_render_us / (unsigned long long)g_renders / 100ULL) : 0; }
+
+void chat_view_overlay(int x,int y,int w,int h,vita2d_pgf *f,const char *channel){render_panel(x,y,w,h,f,channel,1);}

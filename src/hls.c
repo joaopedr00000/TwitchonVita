@@ -29,6 +29,7 @@ static int on_es(void *user, int stream, const uint8_t *data, int size,
         return -1;
 
     if (stream == TS_STREAM_VIDEO) {
+        if(!h->vq)return 0;
         packet_t *p = pkt_new(data, size, pts, dts);
         if (!p)
             return 0;
@@ -407,7 +408,7 @@ void hls_stop(hls_t *h)
 {
     h->running = 0;
     h->abort_req = 1;
-    pq_abort(h->vq);
+    if(h->vq)pq_abort(h->vq);
     pq_abort(h->aq);
     if (h->thread_started) {
         pthread_join(h->thread, NULL);

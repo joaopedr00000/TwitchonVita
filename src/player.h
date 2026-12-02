@@ -43,6 +43,9 @@ typedef struct {
     int *position_seconds,*seek_requested;
     int auto_quality;
     int has_lower;
+    int audio_only,allow_upgrade;
+    int *cinema;
+    const char *translation_url,*translation_target;
     int diagnostics;
     int idle_lock_minutes; /* 0 disables inactivity exit */
     char *ad_backup_url; /* optional M3U8_URL_MAX output */
@@ -68,6 +71,7 @@ typedef struct {
 #define PLAYER_PREVIOUS_MEDIA 10
 #define PLAYER_NEXT_MEDIA 11
 #define PLAYER_SECURITY_LOCK 12
+#define PLAYER_HIGHER_QUALITY 13
 int player_run(const player_params_t *pp, char *err, int errlen);
 
 #endif

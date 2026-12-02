@@ -13,6 +13,7 @@
 void chat_view_update(int w, int h, vita2d_pgf *f, const char *channel);
 void chat_view_draw(int x, int y);
 void chat_view_free(void);
+void chat_view_overlay(int x,int y,int w,int h,vita2d_pgf *f,const char *channel);
 
 /* stats for the log */
 int chat_view_renders(void);
