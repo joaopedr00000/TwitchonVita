@@ -20,6 +20,9 @@ typedef struct {
     int profile;
     int auto_quality;
     int has_lower;
+    int audio_only;
+    int allow_upgrade;
+    int *cinema;
     int diagnostics;
     char *ad_backup_url; /* optional M3U8_URL_MAX output */
     int *volume;
@@ -36,6 +39,7 @@ typedef struct {
 #define PLAYER_LOWER_QUALITY 2
 #define PLAYER_AD_SWITCH 3
 #define PLAYER_CHANGE_QUALITY 4
+#define PLAYER_HIGHER_QUALITY 5
 int player_run(const player_params_t *pp, char *err, int errlen);
 
 #endif

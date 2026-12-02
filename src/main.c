@@ -76,6 +76,12 @@ static int g_auth_checking;
 static char g_pref_quality[32];
 static char g_search[64];
 static int g_chat_on = 1;
+static int g_cinema=0;
+#define HISTORY_MAX 24
+#define HISTORY_FILE DATA_DIR "/history.txt"
+static char g_history[HISTORY_MAX][64];
+static int g_history_n;
+static int g_history_enabled=0;
 /* 0 = automatic UI language, 1 = all, then explicit broadcast languages. */
 static const char *const region_codes[]={"AUTO","","PT","EN","ES","FR","DE","IT","RU","JA","KO","ZH","ZH_HK","ID","TL","NL","PL","TR","UK","SV","AR","TH","VI","OTHER"};
 static const char *const region_names[]={"Auto","ALL","Português","English","Español","Français","Deutsch","Italiano","Русский","日本語","한국어","中文","中文 (香港)","Bahasa Indonesia","Filipino","Nederlands","Polski","Türkçe","Українська","Svenska","العربية","ไทย","Tiếng Việt","OTHER"};
@@ -177,7 +183,8 @@ static void settings_load(void)
         else if (!strncmp(line, "search=", 7))
             snprintf(g_search, sizeof(g_search), "%s", line + 7);
         else if (!strncmp(line, "chat=", 5))
-            g_chat_on = atoi(line + 5) != 0;
+            {int c=atoi(line+5);g_chat_on=c>=0&&c<=2?c:1;}
+        else if(!strncmp(line,"history=",8))g_history_enabled=atoi(line+8)!=0;
         else if (!strncmp(line, "lang=", 5))
             vt_lang_set_code(line + 5);
         else if (!strncmp(line,"region=",7)) {for(int i=0;i<REGION_COUNT;i++)if(!strcmp(line+7,region_codes[i])){g_region=i;break;}}
@@ -204,7 +211,7 @@ static void settings_save(void)
             g_pref_quality, g_search, g_chat_on,
             vt_lang_code(vt_lang_current()), ui_touch_enabled());
     fprintf(f,"profile=%d\nauto_quality=%d\ndiag=%d\nvolume=%d\nremember=%d\n",g_profile,g_auto_quality,g_diag,g_volume,g_remember);
-    fprintf(f,"region=%s\nquality_flow=3\n",region_codes[g_region]);
+    fprintf(f,"region=%s\nquality_flow=3\nhistory=%d\n",region_codes[g_region],g_history_enabled);
     fclose(f);
 }
 
@@ -576,7 +583,7 @@ static void draw_home(void)
             int idx=home_index(tb,i);if(idx<0)continue;
             home_rect_t r=home_rect(i);r.y+=top-(int)tb->scroll;
             if(r.y+r.h<=top||r.y>=FOOTER_Y){
-                if(r.y+r.h>=top-BLOCK_H&&r.y<=FOOTER_Y+BLOCK_H&&tb->items[idx].live)img_prefetch(tb->items[idx].preview);
+                if(r.y+r.h>=top-180&&r.y<=FOOTER_Y+180&&tb->items[idx].live)img_prefetch(tb->items[idx].preview);
                 continue;
             }
             draw_card(&tb->items[idx],r,g_side_focus<0&&idx==tb->sel);
@@ -813,6 +820,64 @@ static void play_channel(const char *login,const char *display,const char *title
     LOGI("quality flow: fetching %s",play_login);
 }
 
+static void history_load(void){
+    if(!g_history_enabled)return;
+    FILE *f=fopen(HISTORY_FILE,"r");if(!f)return;
+    char line[128],login[64];
+    while(g_history_n<HISTORY_MAX&&fgets(line,sizeof(line),f)){
+        line[strcspn(line,"\r\n")]=0;
+        if(twitch_sanitize_login(line,login,sizeof(login))>0&&!strcmp(line,login))
+            snprintf(g_history[g_history_n++],64,"%s",login);
+    }
+    fclose(f);
+}
+static void history_write(void){
+    FILE *f=fopen(HISTORY_FILE ".tmp","w");if(!f)return;
+    int ok=1;
+    for(int i=0;i<g_history_n;i++)if(fprintf(f,"%s\n",g_history[i])<0)ok=0;
+    if(fclose(f)!=0)ok=0;
+    if(ok){if(sceIoRename(HISTORY_FILE ".tmp",HISTORY_FILE)<0){sceIoRemove(HISTORY_FILE);sceIoRename(HISTORY_FILE ".tmp",HISTORY_FILE);}}
+    else sceIoRemove(HISTORY_FILE ".tmp");
+}
+static void history_add(const char *s){
+    if(!g_history_enabled)return;
+    char login[64];if(twitch_sanitize_login(s,login,sizeof(login))<=0)return;
+    int at=0;while(at<g_history_n&&strcmp(g_history[at],login))at++;
+    if(at==g_history_n&&g_history_n<HISTORY_MAX)g_history_n++;
+    if(at>=HISTORY_MAX)at=HISTORY_MAX-1;
+    for(int i=at;i>0;i--)memcpy(g_history[i],g_history[i-1],64);
+    snprintf(g_history[0],64,"%s",login);history_write();
+}
+static void history_screen(void){
+    int sel=0;const int x=180,y=42,w=600,h=460,row=44,vis=8;
+    for(;;){
+        ui_input_poll(&g_in);
+        if(g_in.pressed&(g_btn_back|SCE_CTRL_SELECT))return;
+        if(g_in.pressed&SCE_CTRL_TRIANGLE){g_history_n=0;sceIoRemove(HISTORY_FILE);sceIoRemove(HISTORY_FILE ".tmp");sel=0;}
+        if(g_in.pressed&SCE_CTRL_SQUARE){g_history_enabled=!g_history_enabled;if(!g_history_enabled){g_history_n=0;sceIoRemove(HISTORY_FILE);sceIoRemove(HISTORY_FILE ".tmp");}settings_save();}
+        if(g_history_n){
+            if(g_in.pressed&SCE_CTRL_UP)sel=(sel+g_history_n-1)%g_history_n;
+            if(g_in.pressed&SCE_CTRL_DOWN)sel=(sel+1)%g_history_n;
+        }
+        int first=sel>=vis?sel-vis+1:0,choose=!!(g_in.pressed&g_btn_ok);
+        if(g_in.touch_tap){
+            if(ui_touch_hit(&g_in,x+18,y+h-40,270,32)){g_history_enabled=!g_history_enabled;if(!g_history_enabled){g_history_n=0;sceIoRemove(HISTORY_FILE);sceIoRemove(HISTORY_FILE ".tmp");}settings_save();sel=0;}
+            else if(ui_touch_hit(&g_in,x+310,y+h-40,270,32)){g_history_n=0;sceIoRemove(HISTORY_FILE);sceIoRemove(HISTORY_FILE ".tmp");sel=0;}
+            else for(int i=0;i<vis&&first+i<g_history_n;i++)if(ui_touch_hit(&g_in,x+18,y+52+i*row,w-36,row-3)){sel=first+i;choose=1;break;}
+        }
+        if(choose&&g_history_n){char login[64];snprintf(login,sizeof(login),"%s",g_history[sel]);play_channel(login,login,NULL,-1);return;}
+        frame_begin();draw_home();int bx,by;draw_modal_box(w,h,&bx,&by);
+        ui_text_fit(x+20,y+34,w-40,C_WHITE,1.15f,"Watch history (local)");
+        for(int i=0;i<vis&&first+i<g_history_n;i++){
+            int yy=y+52+i*row;vita2d_draw_rectangle(x+18,yy,w-36,row-3,first+i==sel?CLASSIC_PURPLE:CLASSIC_TILE);
+            ui_text_fit(x+30,yy+27,w-60,C_WHITE,0.95f,g_history[first+i]);
+        }
+        if(!g_history_n)ui_text_center(x+w/2,y+h/2,C_GREY,0.95f,g_history_enabled?"No recent channels":"History is disabled");
+        ui_text_fit(x+24,y+h-17,260,C_WHITE,0.9f,g_history_enabled?"Square: disable history":"Square: enable history");
+        ui_text_fit(x+316,y+h-17,260,C_WHITE,0.9f,"Triangle: clear");
+        frame_end();
+    }
+}
 static void play_selected(void)
 {
     static char err[256];
@@ -831,7 +896,8 @@ static void play_selected(void)
     char clean_title[200];
     ui_clean_text(title ? title : "", clean_title, sizeof(clean_title));
     player_params_t pp;
-    int retries=0, reductions=0, r=0, ad_switched=0;
+    int retries=0, reductions=0, r=0, ad_switched=0, upgrades=0, history_saved=0;
+    g_cinema=0;
     int requested=-1,rollback=-1,manual=0;
     static char ad_backup[M3U8_URL_MAX];
     ad_backup[0]=0;
@@ -856,10 +922,11 @@ static void play_selected(void)
     pp.viewer_count = &play_viewers;
     pp.variants=play_list;pp.variant_count=play_count;pp.variant_current=sel;
     requested=-1;pp.variant_requested=&requested;
-    pp.profile=g_profile;pp.auto_quality=g_auto_quality&&!manual;
+    pp.audio_only=play_list[sel]->audio_only;pp.cinema=&g_cinema;
+    pp.profile=g_profile;pp.auto_quality=g_auto_quality&&!manual&&!pp.audio_only;pp.allow_upgrade=!reductions&&upgrades<2;
     pp.has_lower=vt_profile_lower(play_list,play_count,play_list[sel])>=0;
     pp.diagnostics=g_diag;pp.volume=&g_volume;
-    pp.ad_backup_url=ad_switched?NULL:ad_backup;
+    pp.ad_backup_url=ad_switched||pp.audio_only?NULL:ad_backup;
     LOGI("startup: selected %s %s %dx%d %.0f fps", login, pp.quality, pp.width, pp.height, pp.fps);
     scePowerSetArmClockFrequency(vt_profile_clock(g_profile,pp.height,pp.fps));
     LOGI("startup: entering player");
@@ -867,6 +934,10 @@ static void play_selected(void)
     r = player_run(&pp, err, sizeof(err));
     unsigned long long elapsed=sceKernelGetProcessTimeWide()-opened_at;
     LOGI("quality flow: player returned %d",r);
+    if(!history_saved&&elapsed>=10000000ULL){history_add(login);history_saved=1;}
+    if(r==PLAYER_HIGHER_QUALITY&&requested>=0&&requested<play_count&&requested!=sel){
+        rollback=sel;sel=requested;upgrades++;ad_switched=0;ad_backup[0]=0;continue;
+    }
     scePowerSetArmClockFrequency(333);
     settings_save();
     if(r==PLAYER_CHANGE_QUALITY&&requested>=0&&requested<play_count&&requested!=sel){
@@ -909,11 +980,13 @@ static void play_selected(void)
     play_count=0;
     for(int i=0;i<play_job.n;i++)if(!play_job.v[i].audio_only&&play_job.v[i].height>0&&play_job.v[i].height<=720)play_list[play_count++]=&play_job.v[i];
     if(!play_count)for(int i=0;i<play_job.n;i++)if(!play_job.v[i].audio_only&&play_job.v[i].height>0&&play_job.v[i].height<=1080)play_list[play_count++]=&play_job.v[i];
+    for(int i=0;i<play_job.n;i++)if(play_job.v[i].audio_only)play_list[play_count++]=&play_job.v[i];
     if(!play_count){snprintf(err,sizeof(err),"%s",vt_msg("El stream no tiene calidades de video compatibles."));r=-1;break;}
     sel=-1;
     if(lower)sel=vt_profile_lower(play_list,play_count,&previous);
     else for(int i=0;i<play_count;i++)if(!strcmp(wanted,play_list[i]->name)){sel=i;break;}
-    if(sel<0&&!lower)sel=vt_profile_pick(play_list,play_count,g_profile);
+    if(sel<0&&!lower&&previous.audio_only)for(int i=0;i<play_count;i++)if(play_list[i]->audio_only){sel=i;break;}
+    if(sel<0&&!lower&&!previous.audio_only)sel=vt_profile_pick(play_list,play_count,g_profile);
     if(sel<0){snprintf(err,sizeof(err),"%s",vt_msg("Reproduccion detenida"));r=-1;break;}
     }
     ui_input_poll(&g_in);
@@ -940,7 +1013,7 @@ static void quality_draw(void)
         char info[96];
         vita2d_draw_rectangle(x+16,ry,w-32,row-4,i==play_sel?C_PURPLE:C_PANEL);
         ui_text_fit(x+28,ry+29,136,C_WHITE,0.98f,play_list[i]->name);
-        snprintf(info,sizeof(info),"%dx%d / %.0f fps",play_list[i]->width,play_list[i]->height,play_list[i]->fps);
+        if(play_list[i]->audio_only)snprintf(info,sizeof(info),"Audio only");else snprintf(info,sizeof(info),"%dx%d / %.0f fps",play_list[i]->width,play_list[i]->height,play_list[i]->fps);
         ui_text_fit(x+176,ry+29,w-200,C_WHITE,0.82f,info);
     }
     vita2d_draw_rectangle(x+16,y+h-53,w/2-24,43,C_PANEL2);
@@ -983,6 +1056,7 @@ static void play_tick(void)
                     if(!play_job.v[i].audio_only&&play_job.v[i].height>0&&play_job.v[i].height<=1080)
                         play_list[play_count++]=&play_job.v[i];
             }
+            for(int i=0;i<play_job.n;i++)if(play_job.v[i].audio_only)play_list[play_count++]=&play_job.v[i];
             if(!play_count){play_state=PLAY_IDLE;toast(vt_msg("El stream no tiene calidades de video compatibles."));return;}
             play_sel=vt_profile_pick(play_list,play_count,g_profile);
             if(play_sel<0||play_sel>=play_count)play_sel=0;
@@ -1299,7 +1373,7 @@ static void region_screen(void)
 static void extras_menu(void)
 {
     /* All entries share the same hit boxes for touch and controller use. */
-    const int x=120,y=18,w=720,h=508,row=35,count=12;
+    const int x=120,y=18,w=720,h=508,row=32,count=13;
     int sel=0;
     for(;;) {
         ui_input_poll(&g_in);
@@ -1317,7 +1391,7 @@ static void extras_menu(void)
                 case 0: account_screen();break;
                 case 1: language_screen();break;
                 case 2: ui_touch_enable(!ui_touch_enabled());settings_save();break;
-                case 3: g_chat_on=!g_chat_on;settings_save();break;
+                case 3: g_chat_on=(g_chat_on+1)%3;settings_save();break;
                 case 4: img_clear();toast(vt_msg("Thumbnail cache cleared"));break;
                 case 5: modal_message("VitaTwitch", vt_msg("19 languages, touchscreen, Twitch chat, hardware video. Independent VitaTwitch fork."));break;
                 case 6:g_profile=(g_profile+1)%VT_PROFILE_COUNT;settings_save();break;
@@ -1325,7 +1399,8 @@ static void extras_menu(void)
                 case 8:g_diag=!g_diag;settings_save();break;
                 case 9:g_remember=!g_remember;if(g_remember&&g_logged)auth_save(&g_auth,AUTH_FILE);else sceIoRemove(AUTH_FILE);settings_save();break;
                 case 10:region_screen();break;
-                case 11:return;
+                case 11:history_screen();if(play_state!=PLAY_IDLE)return;break;
+                 case 12:return;
             }
         }
         frame_begin();draw_home();
@@ -1338,7 +1413,7 @@ static void extras_menu(void)
             if(sel==i)vita2d_draw_rectangle(x+14,yy,3,row-3,C_WHITE);
             const char *label=i==0?vt_tr(VT_I_ACCOUNT):i==1?vt_tr(VT_I_LANGUAGE):
                 i==2?vt_tr(VT_I_TOUCH):i==3?vt_tr(VT_I_CHAT):
-                i==4?vt_tr(VT_I_CLEAR_CACHE):i==5?vt_tr(VT_I_ABOUT):i==6?vt_opt(VT_O_PROFILE):i==7?vt_opt(VT_O_AUTO):i==8?vt_opt(VT_O_DIAG):i==9?vt_opt(VT_O_REMEMBER):i==10?region_title():vt_tr(VT_I_CLOSE);
+                i==4?vt_tr(VT_I_CLEAR_CACHE):i==5?vt_tr(VT_I_ABOUT):i==6?vt_opt(VT_O_PROFILE):i==7?vt_opt(VT_O_AUTO):i==8?vt_opt(VT_O_DIAG):i==9?vt_opt(VT_O_REMEMBER):i==10?region_title():i==11?"Watch history":vt_tr(VT_I_CLOSE);
             ui_text_fit(x+32,yy+23,w-280,C_WHITE,1.05f,label);
             const char *value=NULL;
             int toggle=i==2||i==3||i==7||i==8||i==9,enabled=0;
@@ -1347,7 +1422,7 @@ static void extras_menu(void)
             if(i==6)value=vt_opt((vt_option_id)(VT_O_ECONOMY+g_profile));
             if(toggle){
                 enabled=i==2?ui_touch_enabled():i==3?g_chat_on:i==7?g_auto_quality:i==8?g_diag:g_remember;
-                value=vt_tr(enabled?VT_I_ON:VT_I_OFF);
+                value=i==3&&g_chat_on==2?"Overlay":vt_tr(enabled?VT_I_ON:VT_I_OFF);
                 vita2d_draw_rectangle(x+w-38,yy+10,10,12,enabled?C_GREEN:C_DIM);
             }
             if(value){
@@ -1532,6 +1607,7 @@ int main(void)
     if(!fork_migration_screen(DATA_DIR,"VTWI00001","TWHV00001","ux0:data/VitaTwitch",NULL)) return 0;
     init_system();
     settings_load();
+    history_load();
     for (int t = 0; t < TAB_COUNT; t++)
         g_tabs[t].sel = t == TAB_SEARCH ? -1 : 0;
 

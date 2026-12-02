@@ -7,4 +7,5 @@ int vt_profile_buffer_ms(int profile, int rebuffers);
 int vt_profile_clock(int profile, int height, float fps);
 int vt_profile_pick(m3u8_variant_t *const *list, int n, int profile);
 int vt_profile_lower(m3u8_variant_t *const *list, int n, const m3u8_variant_t *current);
+int vt_profile_higher(m3u8_variant_t *const *list, int n, const m3u8_variant_t *current, unsigned download_kbps, int profile);
 #endif

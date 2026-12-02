@@ -24,6 +24,7 @@ enum { IMG_FREE = 0, IMG_QUEUED, IMG_LOADING, IMG_READY, IMG_TEXTURE, IMG_FAILED
 typedef struct {
     int state;
     char url[MAX_URL];
+    unsigned retry_at;
     unsigned stamp;      /* last frame it was requested */
     int prio;            /* 1 = on screen, 0 = prefetch (just off screen) */
     buf_t data;
@@ -79,7 +80,7 @@ static int worker(SceSize args, void *argp)
 
         long status = 0;
         int ok = http_request(c, url, NULL, NULL, &tmp, &status, &g_stop) == 0 &&
-                 status == 200 && tmp.size > 8;
+                 status == 200 && tmp.size > 8 && tmp.size <= 512*1024;
 
         pthread_mutex_lock(&g_lock);
         image_t *im = &g_img[pick];
@@ -219,6 +220,7 @@ void img_frame(void)
         image_t *im = &g_img[i];
         if (im->state != IMG_READY)
             continue;
+        if(!im->prio){int visible=0;for(int j=0;j<MAX_IMAGES;j++)if(g_img[j].state==IMG_READY&&g_img[j].prio){visible=1;break;}if(visible)continue;}
         im->tex = decode(&im->data);
         buf_free(&im->data);
         im->state = im->tex ? IMG_TEXTURE : IMG_FAILED;
@@ -277,8 +279,9 @@ static vita2d_texture *request(const char *url, int prio)
             continue;
         }
         if (!strcmp(im->url, url)) {
+            if(im->state==IMG_FAILED && (int)(now-im->retry_at)>=0){im->state=IMG_QUEUED;im->retry_at=now+15000u;}
             im->stamp = now;
-            im->prio = prio;
+            if(prio>im->prio)im->prio=prio;
             t = im->state == IMG_TEXTURE ? im->tex : NULL;
             pthread_mutex_unlock(&g_lock);
             return t;
@@ -300,6 +303,7 @@ static vita2d_texture *request(const char *url, int prio)
         }
         snprintf(im->url, sizeof(im->url), "%s", url);
         im->stamp = now;
+        im->retry_at=now+15000u;
         im->prio = prio;
         im->state = IMG_QUEUED;
     }

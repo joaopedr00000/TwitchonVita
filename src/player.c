@@ -780,11 +780,13 @@ static int open_chat_keyboard(void){
 }
 static void draw_view(const vslot_t *frame, view_t *vw)
 {
-    int chat = vw->pp->chat_on && *vw->pp->chat_on;
-    int AW = chat ? SCREEN_W - CHAT_PANEL_W : SCREEN_W; /* video area width */
+    int cinema=vw->pp->cinema && *vw->pp->cinema;
+    int chat = !cinema && vw->pp->chat_on ? *vw->pp->chat_on : 0;
+    int AW = chat==1 ? SCREEN_W - CHAT_PANEL_W : SCREEN_W;
+    int chat_x=SCREEN_W-CHAT_PANEL_W; /* video area width */
 
     img_frame(); /* emote textures (must run before start_drawing) */
-    if (chat)
+    if (chat==1)
         chat_view_update(CHAT_PANEL_W, SCREEN_H, vw->pp->font, vw->pp->channel);
     vita2d_start_drawing();
     vita2d_clear_screen();
@@ -806,21 +808,26 @@ static void draw_view(const vslot_t *frame, view_t *vw)
         vita2d_draw_texture_part_scale(frame->tex, (AW - dw) / 2, (SCREEN_H - dh) / 2,
                                        0, 0, vis_w, vis_h, s, s);
     }
+    if(vw->pp->audio_only){
+        ui_text_center(AW/2,SCREEN_H/2-18,C_WHITE,1.3f,vw->pp->channel);
+        ui_text_center(AW/2,SCREEN_H/2+16,C_GREY,0.95f,"Audio only");
+    }
     if (chat){
-        chat_view_draw(AW, 0);
-        vita2d_draw_rectangle(AW,SCREEN_H-38,CHAT_PANEL_W,38,C_PANEL2);
-        ui_hint_bounded(AW+10,SCREEN_H-13,CHAT_PANEL_W-20,"R",vw->pp->chat_oauth?vt_tr(VT_I_WRITE):vt_tr(VT_I_LOGIN_TO_CHAT));
+        if(chat==2)chat_view_overlay(chat_x,0,CHAT_PANEL_W,SCREEN_H,vw->pp->font,vw->pp->channel);
+        else chat_view_draw(chat_x, 0);
+        vita2d_draw_rectangle(chat_x,SCREEN_H-38,CHAT_PANEL_W,38,C_PANEL2);
+        ui_hint_bounded(chat_x+10,SCREEN_H-13,CHAT_PANEL_W-20,"R",vw->pp->chat_oauth?vt_tr(VT_I_WRITE):vt_tr(VT_I_LOGIN_TO_CHAT));
     }
 
     vita2d_pgf *f = vw->pp->font;
-    if (vw->osd) {
+    if (vw->osd && !cinema) {
         char line[160];
         vita2d_draw_rectangle(0, 0, AW, 64, COLOR_OSD_BG);
         const char *live=vt_tr(VT_I_LIVE);
         int badge_w=ui_text_w(0.75f,live)+20;
         ui_round_rect(14,10,badge_w,24,6,C_RED);
         ui_text_center(14+badge_w/2,28,C_WHITE,0.75f,live);
-        int64_t buffered = pq_span(&g_pl.vq) / PTS_PER_MS;
+        int64_t buffered = pq_span(vw->pp->audio_only?&g_pl.aq:&g_pl.vq) / PTS_PER_MS;
         if(vw->pp->diagnostics)
             snprintf(line,sizeof(line),vt_msg("%s   buffer %.1f s   descartados %d"),
                      vw->pp->quality,buffered/1000.0,vw->dropped);
@@ -848,7 +855,7 @@ static void draw_view(const vslot_t *frame, view_t *vw)
         ui_hint_bounded(10+cell,SCREEN_H-12,cell,"△",vt_tr(VT_I_SHOW_INFO));
         ui_hint_bounded(10+2*cell,SCREEN_H-12,cell,"□",vt_tr(VT_I_CHAT));
     }
-    if(vw->pp->diagnostics && !vw->menu && !vw->quality_menu){
+    if(!cinema && vw->pp->diagnostics && !vw->menu && !vw->quality_menu){
         char a[160],b[160];
         snprintf(a,sizeof(a),"%s %.1f | %s %.2f Mbps | %s %d MHz",vt_opt(VT_O_FPS),vw->fps_now,vt_opt(VT_O_RATE),g_pl.hls.download_kbps/1000.0,vt_opt(VT_O_CPU),vw->cpu_mhz);
         snprintf(b,sizeof(b),"%s %.1f s | %s %d | %s %d",vt_opt(VT_O_BUFFER),pq_span(&g_pl.aq)/90000.0,vt_opt(VT_O_REBUFFERS),g_pl.rebuffers,vt_opt(VT_O_DROPPED),vw->dropped);
@@ -876,7 +883,7 @@ static void draw_view(const vslot_t *frame, view_t *vw)
             vita2d_draw_rectangle(x+16,ry,w-32,row-4,i==vw->quality_sel?C_PURPLE:C_PANEL);
             if(i==vw->pp->variant_current)vita2d_draw_rectangle(x+16,ry,4,row-4,C_GREEN);
             ui_text_fit(x+29,ry+28,162,C_WHITE,0.95f,v->name);
-            snprintf(info,sizeof(info),"%dx%d / %.0f fps",v->width,v->height,v->fps);
+            if(v->audio_only)snprintf(info,sizeof(info),"Audio only");else snprintf(info,sizeof(info),"%dx%d / %.0f fps",v->width,v->height,v->fps);
             ui_text_fit(x+205,ry+28,w-241,C_WHITE,0.94f,info);
         }
         vita2d_draw_rectangle(x+16,y+h-52,w/2-24,38,C_PANEL2);
@@ -894,7 +901,7 @@ static void draw_view(const vslot_t *frame, view_t *vw)
             const char *label=labels[i]==VT_I_SHOW_INFO?
                  (vw->osd?vt_tr(VT_I_HIDE_INFO):vt_tr(VT_I_SHOW_INFO)):vt_tr(labels[i]);
             ui_text_fit(245,y+32,(i==0||i==2)?370:470,C_WHITE,1.02f,label);
-            if(i==0)ui_text_fit(625,y+32,100,C_WHITE,0.92f,chat?vt_tr(VT_I_ON):vt_tr(VT_I_OFF));
+            if(i==0)ui_text_fit(625,y+32,100,C_WHITE,0.92f,chat==2?"Overlay":chat?vt_tr(VT_I_ON):vt_tr(VT_I_OFF));
             if(i==2)ui_text_fit(625,y+32,100,C_WHITE,0.92f,vw->pp->quality);
         }
     }
@@ -930,6 +937,8 @@ int player_run(const player_params_t *pp, char *err, int errlen)
     int ret = 0;
 
     memset(pl, 0, sizeof(*pl));
+    memset(vp,0,sizeof(*vp));
+    memset(&vdec,0,sizeof(vdec));
     memset(&view, 0, sizeof(view));
     view.pp = pp;
     view.osd = 1;
@@ -948,15 +957,15 @@ int player_run(const player_params_t *pp, char *err, int errlen)
     img_frame();
     LOGI("startup: thumbnail cache cleared; open decoder");
 
-    if (vdec_open(&vdec, pp->width, pp->height, err, errlen) < 0) {
+    if (!pp->audio_only && vdec_open(&vdec, pp->width, pp->height, err, errlen) < 0) {
         pthread_mutex_destroy(&pl->clock.lock);
         return -1;
     }
 
     LOGI("startup: decoder ready; initialize video queue");
-    if (pq_init(&pl->vq, 900, 24 * 1024 * 1024) != 0) {
+    if (pq_init(&pl->vq, pp->audio_only?4:900, pp->audio_only?4096:24 * 1024 * 1024) != 0) {
         snprintf(err, (size_t)errlen, "Video queue initialization failed");
-        vdec_close(&vdec);
+        if(!pp->audio_only) vdec_close(&vdec);
         pthread_mutex_destroy(&pl->clock.lock);
         return -1;
     }
@@ -964,25 +973,25 @@ int player_run(const player_params_t *pp, char *err, int errlen)
     if (pq_init(&pl->aq, 1500, 2 * 1024 * 1024) != 0) {
         snprintf(err, (size_t)errlen, "Audio queue initialization failed");
         pq_destroy(&pl->vq);
-        vdec_close(&vdec);
+        if(!pp->audio_only) vdec_close(&vdec);
         pthread_mutex_destroy(&pl->clock.lock);
         return -1;
     }
     LOGI("startup: queues ready; start video pipeline");
 
-    if (vpipe_start(vp, &vdec, pp, err, errlen) < 0) {
+    if (!pp->audio_only && vpipe_start(vp, &vdec, pp, err, errlen) < 0) {
         ret = -1;
         goto out_queues;
     }
     LOGI("startup: start HLS thread");
-    if (hls_start(&pl->hls, pp->url, &pl->vq, &pl->aq, vt_profile_edge(pp->profile),
+    if (hls_start(&pl->hls, pp->url, pp->audio_only?NULL:&pl->vq, &pl->aq, vt_profile_edge(pp->profile),
                   pp->login,pp->chat_oauth,pp->width,pp->height,pp->fps,pp->ad_backup_url) < 0) {
         snprintf(err, (size_t)errlen, vt_msg("No se pudo crear el hilo de descarga"));
         LOGE("%s", err);
         ret = -1;
         pq_abort(&pl->vq);
-        vpipe_stop(vp);
-        vpipe_free(vp);
+        if(!pp->audio_only) vpipe_stop(vp);
+        if(!pp->audio_only) vpipe_free(vp);
         goto out_queues;
     }
 
@@ -1095,7 +1104,7 @@ int player_run(const player_params_t *pp, char *err, int errlen)
                     switch(view.menu_sel){
                         case 0:
                             if(pp->chat_on&&pp->login){
-                                *pp->chat_on=!*pp->chat_on;
+                                *pp->chat_on=(*pp->chat_on+1)%3;
                                 if(*pp->chat_on&&!chat_running())
                                     chat_start(pp->login,pp->chat_nick,pp->chat_oauth,pp->chat_sender_id);
                             }
@@ -1117,9 +1126,11 @@ int player_run(const player_params_t *pp, char *err, int errlen)
             }else{
                 if(pressed&pp->btn_back)should_exit=1;
                 if(pressed&SCE_CTRL_RTRIGGER)write_chat=1;
+                if((pressed&SCE_CTRL_LTRIGGER)&&pp->cinema){*pp->cinema=!*pp->cinema;last_draw=0;}
+                if((pressed&SCE_CTRL_TRIANGLE)&&pp->cinema&&*pp->cinema)*pp->cinema=0;
                 if(pressed&SCE_CTRL_TRIANGLE){view.osd=!view.osd;osd_until=view.osd?now_us+5000000ULL:0;refresh_viewers=view.osd;last_draw=0;}
                 if((pressed&SCE_CTRL_SQUARE)&&pp->chat_on&&pp->login){
-                    *pp->chat_on=!*pp->chat_on;
+                    *pp->chat_on=(*pp->chat_on+1)%3;
                     if(*pp->chat_on&&!chat_running())
                         chat_start(pp->login,pp->chat_nick,pp->chat_oauth,pp->chat_sender_id);
                     LOGI("chat %s",*pp->chat_on?"visible":"oculto");
@@ -1133,7 +1144,7 @@ int player_run(const player_params_t *pp, char *err, int errlen)
                     view.notice=view.volume_notice;view.notice_until=now_us+2000000ULL;
                 }
                 if(input.touch_tap){
-                    int aw=(pp->chat_on&&*pp->chat_on)?SCREEN_W-CHAT_PANEL_W:SCREEN_W;
+                    int aw=(pp->chat_on&&*pp->chat_on&&!(pp->cinema&&*pp->cinema))?SCREEN_W-CHAT_PANEL_W:SCREEN_W;
                     if(aw<SCREEN_W&&input.touch_x>=aw&&input.touch_y>=SCREEN_H-38)write_chat=1;
                     else if(view.osd&&input.touch_y<64&&input.touch_x>=aw/2&&input.touch_x<aw&&pp->variants&&pp->variant_count>0&&pp->variant_requested){
                         view.quality_menu=1;view.quality_sel=pp->variant_current;
@@ -1151,7 +1162,8 @@ int player_run(const player_params_t *pp, char *err, int errlen)
             if(!pp->chat_oauth||!*pp->chat_oauth||!pp->chat_nick||!*pp->chat_nick){
                 view.notice=vt_tr(VT_I_LOGIN_TO_CHAT);view.notice_until=now_us+3000000ULL;
             }else{
-                if(pp->chat_on)*pp->chat_on=1;
+                if(pp->cinema)*pp->cinema=0;
+                if(pp->chat_on&&!*pp->chat_on)*pp->chat_on=1;
                 if(!chat_running())chat_start(pp->login,pp->chat_nick,pp->chat_oauth,pp->chat_sender_id);
                 /* Composer does not depend on anonymous IRC JOIN or network readiness.
                    Queue and HTTPS confirmation handle delivery separately. */
@@ -1210,7 +1222,11 @@ int player_run(const player_params_t *pp, char *err, int errlen)
             if(stable_intervals>=3 && pp->profile!=VT_PROFILE_QUALITY && pp->height<=540 && pp->fps<=40 && view.cpu_mhz>333){
                 if(scePowerSetArmClockFrequency(333)>=0)view.cpu_mhz=333;
             }
-            if(bad_intervals>=2 && pp->auto_quality && pp->has_lower && !pl->hls.in_ad){
+            if(!pp->audio_only && stable_intervals>=6 && pp->auto_quality && pp->allow_upgrade && !pl->hls.in_ad && pp->variant_requested && pq_span(&pl->aq)>=600*PTS_PER_MS){
+                int higher=vt_profile_higher(pp->variants,pp->variant_count,pp->variants[pp->variant_current],pl->hls.download_kbps,pp->profile);
+                if(higher>=0){*pp->variant_requested=higher;ret=PLAYER_HIGHER_QUALITY;break;}
+            }
+            if(!pp->audio_only && bad_intervals>=2 && pp->auto_quality && pp->has_lower && !pl->hls.in_ad){
                 ret=PLAYER_LOWER_QUALITY;break;
             }
             vp->st_aus = vp->st_pics = vp->st_multi = vp->st_errors = vp->st_undecoded = 0;
@@ -1237,7 +1253,11 @@ int player_run(const player_params_t *pp, char *err, int errlen)
         }
         /* end: everything shown, or the last frames can never become due (audio
          * ran out first, its clock stopped) and nothing was shown for 3 s */
-        if (pl->hls.finished && pq_count(&pl->vq) == 0 &&
+        if(pp->audio_only && (pl->audio_failed || (pl->hls.finished && pq_count(&pl->aq)==0))){
+            snprintf(err,(size_t)errlen,"%s",pl->hls.error[0]?pl->hls.error:"Audio ended or unavailable");
+            ret=pl->hls.retryable?PLAYER_RECONNECT:-1;break;
+        }
+        if (!pp->audio_only && pl->hls.finished && pq_count(&pl->vq) == 0 &&
             (vp->nready == 0 ||
              (pq_count(&pl->aq) == 0 && now_us - (last_present ? last_present : start_us) > 3000000ULL))) {
             snprintf(err, (size_t)errlen, "%s", pl->hls.error[0] ? pl->hls.error : vt_msg("El stream ha terminado"));
@@ -1248,7 +1268,7 @@ int player_run(const player_params_t *pp, char *err, int errlen)
         /* status line */
         if (pl->hls.in_ad)
             view.status = vt_msg("Anuncio de Twitch: saltando...");
-        else if (cur < 0 || pl->audio_buffering)
+        else if ((!pp->audio_only && cur < 0) || pl->audio_buffering)
             view.status = vt_msg("Cargando...");
         else
             view.status = NULL;
@@ -1258,6 +1278,11 @@ int player_run(const player_params_t *pp, char *err, int errlen)
         if (pl->audio_done && pq_count(&pl->aq) > 0)
             pq_flush(&pl->aq);
 
+        if(pp->audio_only){
+            if(now_us-last_draw>(view.ime_active?16667ULL:100000ULL)){draw_view(NULL,&view);last_draw=sceKernelGetProcessTimeWide();}
+            else sceKernelDelayThread(5000);
+            continue;
+        }
         /* clock: audio is master; without audio, run on wall time from the first frame */
         int64_t clk = clock_get(&pl->clock);
         {
@@ -1361,17 +1386,17 @@ int player_run(const player_params_t *pp, char *err, int errlen)
     /* teardown: unblock producers first, then stop threads */
     pq_abort(&pl->vq);
     pq_abort(&pl->aq);
-    vpipe_stop(vp);
+    if(!pp->audio_only) vpipe_stop(vp);
     chat_stop();
     hls_stop(&pl->hls);
     pl->audio_running = 0;
     if (pl->audio_started) pthread_join(pl->audio_thread, NULL);
-    vpipe_free(vp);
+    if(!pp->audio_only) vpipe_free(vp);
 
 out_queues:
     pq_destroy(&pl->vq);
     pq_destroy(&pl->aq);
-    vdec_close(&vdec);
+    if(!pp->audio_only) vdec_close(&vdec);
     chat_view_free();
     img_set_deferred_free(0);
     pthread_mutex_destroy(&pl->clock.lock);
