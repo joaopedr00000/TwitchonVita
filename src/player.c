@@ -749,6 +749,58 @@ static int viewer_fetch(void *arg,volatile int *abort_flag)
 }
 
 typedef struct {
+    char url[256],target[16],original[CHAT_TEXT_MAX],translated[1024];
+} translate_job_t;
+static size_t translate_write(char *data,size_t size,size_t nmemb,void *userdata){
+    buf_t *b=userdata;
+    if(nmemb && size>8192u/nmemb)return 0;
+    size_t n=size*nmemb;
+    if(n>8192u-b->size || buf_append(b,data,n)<0)return 0;
+    return n;
+}
+/* Copy only text tokens from the latest non-system message; no author, channel or OAuth. */
+static int translate_snapshot(char *out,size_t cap){
+    size_t used=0;out[0]=0;
+    chat_lock();
+    for(int k=0;k<chat_count();k++){
+        chat_msg_t *m=chat_recent(k);
+        if(!m||m->system)continue;
+        for(int i=0;i<m->ntok;i++){
+            const chat_tok_t *t=&m->tok[i];
+            if(t->emote>=0 || !t->len || t->off+t->len>=sizeof(m->text))continue;
+            if(used+t->len+2>cap)break;
+            if(used)out[used++]=' ';
+            memcpy(out+used,m->text+t->off,t->len);used+=t->len;out[used]=0;
+        }
+        if(used)break;
+    }
+    chat_unlock();return used>0;
+}
+static int translate_run(void *arg,volatile int *abort_flag){
+    translate_job_t *j=arg;
+    char escaped[CHAT_TEXT_MAX*6+1],body[CHAT_TEXT_MAX*6+128];
+    if(twitch_json_escape(j->original,escaped,sizeof(escaped))<0)return -1;
+    snprintf(body,sizeof(body),"{\"q\":\"%s\",\"source\":\"auto\",\"target\":\"%s\",\"format\":\"text\"}",escaped,j->target);
+    CURL *c=http_new();if(!c)return -1;
+    int rc=-1;buf_t response={0};long status=0;
+    struct curl_slist *headers=curl_slist_append(NULL,"Content-Type: application/json");
+    if(!headers||vt_tls_configure(c)!=CURLE_OK)goto done;
+    if(curl_easy_setopt(c,CURLOPT_FOLLOWLOCATION,0L)!=CURLE_OK||
+       curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,translate_write)!=CURLE_OK||
+       curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,5L)!=CURLE_OK||
+       curl_easy_setopt(c,CURLOPT_TIMEOUT,10L)!=CURLE_OK)goto done;
+    if(http_request(c,j->url,body,headers,&response,&status,abort_flag)==0&&status==200&&response.data&&!*abort_flag){
+        json_t *root=json_parse((const char*)response.data);
+        const char *translated=root?json_str(root,"translatedText",""):"";
+        if(translated&&*translated&&strlen(translated)<sizeof(j->translated)){
+            ui_clean_text(translated,j->translated,sizeof(j->translated));if(j->translated[0])rc=0;
+        }
+        json_free(root);
+    }
+done:
+    curl_slist_free_all(headers);buf_free(&response);http_free(c);return rc;
+}
+typedef struct {
     const player_params_t *pp;
     int osd;
     int viewers_busy;
@@ -759,6 +811,8 @@ typedef struct {
     const char *status;   /* centred message (buffering, ads...) or NULL */
     int menu;             /* in-player extras opened by SELECT */
     int menu_sel;
+    int translate_open,translate_busy;
+    const translate_job_t *translation;
     int ime_active;
     int quality_menu,quality_sel,quality_top;
     int decoded_w,decoded_h,display_w,display_h;
@@ -891,19 +945,32 @@ static void draw_view(const vslot_t *frame, view_t *vw)
         ui_hint_bounded(x+28,y+h-27,w/2-48,vw->pp->btn_back==SCE_CTRL_CIRCLE?"X":"O",vt_tr(VT_I_PLAY));
         ui_hint_bounded(x+w/2+20,y+h-27,w/2-48,vw->pp->btn_back==SCE_CTRL_CIRCLE?"O":"X",vt_tr(VT_I_BACK));
     }else if(vw->menu){
-        static const vt_text_id labels[]={VT_I_CHAT,VT_I_SHOW_INFO,VT_I_QUALITY,VT_I_SEND_MESSAGE,VT_I_CLOSE,VT_I_EXIT};
+        static const vt_text_id labels[]={VT_I_CHAT,VT_I_SHOW_INFO,VT_I_QUALITY,VT_I_SEND_MESSAGE,VT_I_CLOSE,VT_I_EXIT,VT_I_CLOSE};
         vita2d_draw_rectangle(0,0,SCREEN_W,SCREEN_H,RGBA8(0,0,0,190));
-        ui_round_rect(205,56,550,432,12,C_SURFACE);
+        ui_round_rect(205,42,550,460,12,C_SURFACE);
         ui_text_fit(233,96,494,C_WHITE,1.25f,vt_tr(VT_I_MENU));
-        for(int i=0;i<6;i++){
-            int y=108+i*58;
+        for(int i=0;i<7;i++){
+            int y=104+i*54;
             if(i==vw->menu_sel)ui_round_rect(222,y,516,49,8,C_PURPLE);
-            const char *label=labels[i]==VT_I_SHOW_INFO?
+            const char *label=i==6?"Translate latest chat message":labels[i]==VT_I_SHOW_INFO?
                  (vw->osd?vt_tr(VT_I_HIDE_INFO):vt_tr(VT_I_SHOW_INFO)):vt_tr(labels[i]);
             ui_text_fit(245,y+32,(i==0||i==2)?370:470,C_WHITE,1.02f,label);
             if(i==0)ui_text_fit(625,y+32,100,C_WHITE,0.92f,chat==2?"Overlay":chat?vt_tr(VT_I_ON):vt_tr(VT_I_OFF));
             if(i==2)ui_text_fit(625,y+32,100,C_WHITE,0.92f,vw->pp->quality);
         }
+    }
+    if(vw->translate_open){
+        vita2d_draw_rectangle(0,0,SCREEN_W,SCREEN_H,RGBA8(0,0,0,205));
+        ui_round_rect(110,125,740,294,12,C_SURFACE);
+        ui_text_fit(132,162,696,C_WHITE,1.1f,"Chat translation");
+        if(vw->translate_busy)ui_text_fit(132,210,696,C_GREY,0.95f,"Translating selected message...");
+        else if(vw->translation&&vw->translation->translated[0]){
+            ui_text_fit(132,202,696,C_GREY,0.9f,"Original:");
+            ui_text_fit(132,228,696,C_WHITE,0.85f,vw->translation->original);
+            ui_text_fit(132,270,696,C_GREY,0.9f,"Translation:");
+            ui_text_fit(132,302,696,C_WHITE,0.9f,vw->translation->translated);
+        }else ui_text_fit(132,222,696,C_WHITE,0.95f,"Translation unavailable. Original chat is unchanged.");
+        ui_text_fit(132,390,696,C_GREY,0.9f,"Back / SELECT: close");
     }
     if(vw->notice&&sceKernelGetProcessTimeWide()<vw->notice_until){
         ui_round_rect(160,SCREEN_H-83,640,47,9,C_PANEL);
@@ -1023,6 +1090,8 @@ int player_run(const player_params_t *pp, char *err, int errlen)
     ui_input_poll(&input); /* swallow X from quality selector */
     int should_exit=0;
     task_t viewer_task={0};viewer_job_t viewer_job={0};
+    task_t translation_task={0};translate_job_t translation_job={0};view.translation=&translation_job;
+    uint64_t last_translation=0;
     if(pp->login)snprintf(viewer_job.login,sizeof(viewer_job.login),"%s",pp->login);
     uint64_t viewer_last_request=0;
 
@@ -1045,7 +1114,11 @@ int player_run(const player_params_t *pp, char *err, int errlen)
         ui_input_poll(&input);
         unsigned pressed=input.pressed;
         int refresh_viewers=0,write_chat=0;
-        if(view.ime_active){
+        if(view.translate_busy&&task_done(&translation_task)){view.translate_busy=0;last_draw=0;}
+        if(view.translate_open){
+            if(pressed&(pp->btn_back|SCE_CTRL_SELECT)){if(view.translate_busy)task_cancel(&translation_task);view.translate_open=0;last_draw=0;}
+            pressed=0;input.touch_tap=0;
+        }else if(view.ime_active){
             SceCommonDialogStatus ime_status=sceImeDialogGetStatus();
             if(ime_status==SCE_COMMON_DIALOG_STATUS_FINISHED){
                 SceImeDialogResult result={0};int result_rc=sceImeDialogGetResult(&result);int term_rc=sceImeDialogTerm();view.ime_active=0;
@@ -1089,12 +1162,12 @@ int player_run(const player_params_t *pp, char *err, int errlen)
             }else{
             if(pressed&SCE_CTRL_SELECT){view.menu=!view.menu;view.menu_sel=0;last_draw=0;}
             if(view.menu){
-                if(pressed&SCE_CTRL_UP)view.menu_sel=(view.menu_sel+5)%6;
-                if(pressed&SCE_CTRL_DOWN)view.menu_sel=(view.menu_sel+1)%6;
+                if(pressed&SCE_CTRL_UP)view.menu_sel=(view.menu_sel+6)%7;
+                if(pressed&SCE_CTRL_DOWN)view.menu_sel=(view.menu_sel+1)%7;
                 if(input.touch_tap){
                     int hit=0;
-                    for(int i=0;i<6;i++)
-                        if(ui_touch_hit(&input,222,108+i*58,516,49)){
+                    for(int i=0;i<7;i++)
+                        if(ui_touch_hit(&input,222,104+i*54,516,49)){
                             view.menu_sel=i;pressed|=accept;hit=1;break;
                         }
                     if(!hit)view.menu=0;
@@ -1121,6 +1194,15 @@ int player_run(const player_params_t *pp, char *err, int errlen)
                         case 3:write_chat=1;view.menu=0;break;
                         case 4:view.menu=0;break;
                         case 5:should_exit=1;break;
+                        case 6:
+                            view.menu=0;
+                            if(!pp->translation_url||!pp->translation_url[0]){view.notice="Configure translation.txt first (see lab guide)";view.notice_until=now_us+5000000ULL;break;}
+                            if(view.translate_busy||(last_translation&&now_us-last_translation<5000000ULL)){view.notice="Translation busy or rate limited";view.notice_until=now_us+3000000ULL;break;}
+                            memset(&translation_job,0,sizeof(translation_job));
+                            if(!translate_snapshot(translation_job.original,sizeof(translation_job.original))){view.notice="No chat text to translate";view.notice_until=now_us+3000000ULL;break;}
+                            snprintf(translation_job.url,sizeof(translation_job.url),"%s",pp->translation_url);
+                            snprintf(translation_job.target,sizeof(translation_job.target),"%s",pp->translation_target?pp->translation_target:"en");
+                            last_translation=now_us;view.translate_open=1;view.translate_busy=task_start(&translation_task,translate_run,&translation_job)==0;last_draw=0;break;
                     }
                 }
             }else{
@@ -1382,6 +1464,7 @@ int player_run(const player_params_t *pp, char *err, int errlen)
          ret < 0 ? err : "");
 
     if(view.ime_active){sceImeDialogAbort();sceImeDialogTerm();}
+    if(view.translate_busy){task_cancel(&translation_task);while(!task_done(&translation_task))sceKernelDelayThread(10000);}
     if(view.viewers_busy){task_cancel(&viewer_task);while(!task_done(&viewer_task))sceKernelDelayThread(10000);}
     /* teardown: unblock producers first, then stop threads */
     pq_abort(&pl->vq);

@@ -23,6 +23,8 @@ typedef struct {
     int audio_only;
     int allow_upgrade;
     int *cinema;
+    const char *translation_url;
+    const char *translation_target;
     int diagnostics;
     char *ad_backup_url; /* optional M3U8_URL_MAX output */
     int *volume;

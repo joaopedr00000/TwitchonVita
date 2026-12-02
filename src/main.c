@@ -82,6 +82,15 @@ static int g_cinema=0;
 static char g_history[HISTORY_MAX][64];
 static int g_history_n;
 static int g_history_enabled=0;
+static char g_translation_url[256],g_translation_target[16]="en";
+/* No default provider and no embedded keys. Config is local, optional. */
+static void translation_config_load(void){
+    FILE *f=fopen(DATA_DIR "/translation.txt","r");if(!f)return;
+    char line[320];
+    if(fgets(line,sizeof(line),f)){line[strcspn(line,"\r\n")]=0;if(!strncmp(line,"https://",8)&&strlen(line)<sizeof(g_translation_url)&&!strpbrk(line," \t?#@"))snprintf(g_translation_url,sizeof(g_translation_url),"%s",line);}
+    if(fgets(line,sizeof(line),f)){line[strcspn(line,"\r\n")]=0;size_t n=strlen(line);if(n>=2&&n<sizeof(g_translation_target)&&strspn(line,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-")==n)snprintf(g_translation_target,sizeof(g_translation_target),"%s",line);}
+    fclose(f);
+}
 /* 0 = automatic UI language, 1 = all, then explicit broadcast languages. */
 static const char *const region_codes[]={"AUTO","","PT","EN","ES","FR","DE","IT","RU","JA","KO","ZH","ZH_HK","ID","TL","NL","PL","TR","UK","SV","AR","TH","VI","OTHER"};
 static const char *const region_names[]={"Auto","ALL","Português","English","Español","Français","Deutsch","Italiano","Русский","日本語","한국어","中文","中文 (香港)","Bahasa Indonesia","Filipino","Nederlands","Polski","Türkçe","Українська","Svenska","العربية","ไทย","Tiếng Việt","OTHER"};
@@ -923,6 +932,7 @@ static void play_selected(void)
     pp.variants=play_list;pp.variant_count=play_count;pp.variant_current=sel;
     requested=-1;pp.variant_requested=&requested;
     pp.audio_only=play_list[sel]->audio_only;pp.cinema=&g_cinema;
+    pp.translation_url=g_translation_url;pp.translation_target=g_translation_target;
     pp.profile=g_profile;pp.auto_quality=g_auto_quality&&!manual&&!pp.audio_only;pp.allow_upgrade=!reductions&&upgrades<2;
     pp.has_lower=vt_profile_lower(play_list,play_count,play_list[sel])>=0;
     pp.diagnostics=g_diag;pp.volume=&g_volume;
@@ -1608,6 +1618,7 @@ int main(void)
     init_system();
     settings_load();
     history_load();
+    translation_config_load();
     for (int t = 0; t < TAB_COUNT; t++)
         g_tabs[t].sel = t == TAB_SEARCH ? -1 : 0;
 
