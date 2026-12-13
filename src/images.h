@@ -33,5 +33,7 @@ void img_stats(int *decoded, int *evicted, int *failed, int *freed);
 
 /* Forget everything (e.g. Explorar refreshed: thumbnails change over time). */
 void img_clear(void);
+void img_disk_clear(void);
+void img_disk_enable(int enabled);
 
 #endif

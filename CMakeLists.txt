@@ -13,7 +13,7 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "Twitch")
 set(VITA_TITLEID  "VTWI00001")
-set(VITA_VERSION  "01.35")
+set(VITA_VERSION  "01.36")
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -O2 -std=gnu11")
 
@@ -46,6 +46,8 @@ add_executable(${PROJECT_NAME}
   src/i18n.c
   src/ime_utf8.c
   src/ime_guard.c
+  src/inlinekbd.c
+  src/thumb_cache.c
   src/mp4_demux.c
 )
 
@@ -70,6 +72,7 @@ target_link_libraries(${PROJECT_NAME}
   SceCtrl_stub
   SceTouch_stub
   SceCommonDialog_stub
+  SceIme_stub
   SceAppUtil_stub
   SceAppMgr_stub
   SceSysmodule_stub

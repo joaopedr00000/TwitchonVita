@@ -10,3 +10,6 @@ Experimental source only; no release publication. All original 1.35 security/rec
 - New controls have English fallback; localization and hardware tuning pending.
 
 Hardware test: live TS/fMP4 audio-only, switching video/audio, reconnect/exit, clip and VOD regression, private mode/erase history, translation success/failure/cancellation, OSD, overlay FPS/RAM, throttled quality adaptation, fast scroll. Use only sanitized diagnostic exports, never credential files.
+
+## 1.36 Lab01
+Audio-only variants are not exposed; background audio deferred until PurpleChat/Fluxer background operation is validated. Ported ThePurpleChat libime text keyboard with native dialog fallback; password entry remains the original masked dialog. Persistent public thumbnail cache: 128 slots, 256 KiB per slot, 180 s TTL, no URLs with query/credentials, disabled in private mode, explicit cache clear and delete-all. Read-only native HTTPS runtime reused under existing mutex; credentialed requests reset runtime, chat send remains isolated. No public release. Hardware testing required.

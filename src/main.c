@@ -37,6 +37,7 @@
 #include "i18n.h"
 #include "ime_utf8.h"
 #include "ime_guard.h"
+#include "inlinekbd.h"
 #include "secure_storage.h"
 #include "device_session.h"
 #include <openssl/ssl.h>
@@ -55,7 +56,7 @@ int _newlib_heap_size_user = 96 * 1024 * 1024;
 #define LOG_FILE      DATA_DIR "/log-tls-diag04.txt"
 #define LOG_PREV_FILE DATA_DIR "/log-tls-diag04-prev.txt"
 #define DIAG_EXPORT_FILE DATA_DIR "/diagnostics-tls-diag04.txt"
-#define APP_VERSION   "1.35"
+#define APP_VERSION   "1.36-lab01"
 
 #define MAX_ITEMS 100
 
@@ -1172,7 +1173,18 @@ static int ime_input_mode(const char *title, const char *initial, char *out, siz
 }
 
 static int ime_input(const char *title,const char *initial,char *out,size_t cap,int max_len){
-    return ime_input_mode(title,initial,out,cap,max_len,0);
+    if(!inlinekbd_open(initial,max_len))return 0;
+    int result=0;
+    do{
+        ui_input_poll(&g_in);
+        if(g_in.pressed&SCE_CTRL_START)inlinekbd_request_finish(0);
+        if(g_in.pressed&SCE_CTRL_SELECT)inlinekbd_request_finish(1);
+        frame_begin();draw_home();inlinekbd_draw(title);frame_end();
+        result=inlinekbd_pump();
+    }while(!result&&inlinekbd_active());
+    if(result==1&&cap)snprintf(out,cap,"%s",inlinekbd_text());
+    inlinekbd_wipe();ui_input_poll(&g_in);
+    return result==1;
 }
 static int vault_exists(const char *path){FILE *f=fopen(path,"rb");if(!f)return 0;fclose(f);return 1;}
 static int auto_delete(void){
@@ -1454,7 +1466,7 @@ static void play_selected(void)
     pp.viewer_count = &play_viewers;
     pp.variants=play_list;pp.variant_count=play_count;pp.variant_current=sel;
     requested=-1;pp.variant_requested=&requested;
-    pp.audio_only=play_list[sel]->audio_only;pp.cinema=&g_cinema;
+    pp.audio_only=0;pp.cinema=&g_cinema;
     pp.translation_url=!g_private&&translation_enabled?g_translation_url:NULL;pp.translation_target=g_translation_target;
     pp.profile=g_profile;pp.auto_quality=g_auto_quality&&!manual&&!pp.audio_only;pp.allow_upgrade=!reductions&&upgrades<2;
     pp.has_lower=vt_profile_lower(play_list,play_count,play_list[sel])>=0;
@@ -1514,7 +1526,6 @@ static void play_selected(void)
     play_count=0;
     for(int i=0;i<play_job.n;i++)if(!play_job.v[i].audio_only&&play_job.v[i].height>0&&play_job.v[i].height<=720)play_list[play_count++]=&play_job.v[i];
     if(!play_count)for(int i=0;i<play_job.n;i++)if(!play_job.v[i].audio_only&&play_job.v[i].height>0&&play_job.v[i].height<=1080)play_list[play_count++]=&play_job.v[i];
-    for(int i=0;i<play_job.n;i++)if(play_job.v[i].audio_only)play_list[play_count++]=&play_job.v[i];
     if(!play_count){snprintf(err,sizeof(err),"%s",vt_msg("El stream no tiene calidades de video compatibles."));r=-1;break;}
     sel=-1;
     if(lower)sel=vt_profile_lower(play_list,play_count,&previous);
@@ -1590,7 +1601,6 @@ static void play_tick(void)
                     if(!play_job.v[i].audio_only&&play_job.v[i].height>0&&play_job.v[i].height<=1080)
                         play_list[play_count++]=&play_job.v[i];
             }
-            for(int i=0;i<play_job.n;i++)if(play_job.v[i].audio_only)play_list[play_count++]=&play_job.v[i];
             if(!play_count){play_state=PLAY_IDLE;toast(vt_msg("El stream no tiene calidades de video compatibles."));return;}
             play_sel=vt_profile_pick(play_list,play_count,g_profile);
             if(play_sel<0||play_sel>=play_count)play_sel=0;
@@ -1954,7 +1964,7 @@ static void privacy_services(void){
         g_external^=1u<<n;net_policy_set_services(g_external);img_clear();settings_save();
     }
 }
-static void diagnostic_marker(void){if(!g_private)LOGW("startup: TwitchonVita 1.35");}
+static void diagnostic_marker(void){if(!g_private)LOGW("startup: TwitchonVita 1.36-lab01");}
 static void privacy_logs(void){
     const char *labels[]={privacy_text("Modo diagnóstico","Modo diagnóstico","Diagnostic mode"),privacy_text("Ver fim do log","Ver final del registro","View log tail"),privacy_text("Exportar localmente","Exportar localmente","Export locally"),privacy_text("Apagar logs","Eliminar registros","Delete logs"),vt_tr(VT_I_BACK)};
     for(;;){
@@ -2016,7 +2026,7 @@ static void privacy_session(void){
     }
 }
 static void privacy_toggle(void){
-    g_private=!g_private;log_set_private(g_private);
+    g_private=!g_private;log_set_private(g_private);img_disk_enable(!g_private);
     if(g_private){account_clear(0);toast(privacy_text("Modo privado: IP não oculto","Modo privado: IP visible","Private mode: IP not hidden"));}
     else {diagnostic_marker();toast(privacy_text("Modo privado desativado","Modo privado desactivado","Private mode off"));}
 }
@@ -2046,7 +2056,7 @@ static const char *setting_label(int id){
 static void setting_action(int id){
     switch(id){
     case 1:language_screen();break;case 2:ui_touch_enable(!ui_touch_enabled());break;case 3:g_chat_on=(g_chat_on+1)%3;break;
-    case 4:img_clear();toast(vt_msg("Thumbnail cache cleared"));break;
+    case 4:img_disk_clear();toast(vt_msg("Thumbnail cache cleared"));break;
     case 5:modal_message("VitaTwitch — Credits",vt_lang_current()==2?"Original: Dexlei. Dono e mantenedor do fork: joaopedr00000 (GitHub). Apaixonado por consoles portáteis, adoro contribuir com a comunidade.":vt_lang_current()==1?"Original: Dexlei. Dueño y mantenedor del fork: joaopedr00000 (GitHub). Me apasionan las consolas portátiles y contribuir a la comunidad.":"Original: Dexlei. Fork owner and maintainer: joaopedr00000 (GitHub). I love handheld consoles and contributing to the community.");break;
     case 6:g_profile=(g_profile+1)%VT_PROFILE_COUNT;break;case 7:g_auto_quality=!g_auto_quality;break;case 8:g_diag=!g_diag;break;
     case 9:privacy_persistence();break;
@@ -2915,7 +2925,7 @@ static void privacy_delete_all(void){
     g_history_n=g_history_enabled=translation_enabled=0;memset(g_history,0,sizeof(g_history));memset(g_translation_url,0,sizeof(g_translation_url));
     saved_n=local_live_n=media_saved_n=category_fav_n=0;media_loaded=1;
     secure_storage_wipe(saved_channels,sizeof(saved_channels));secure_storage_wipe(saved_work,sizeof(saved_work));secure_storage_wipe(local_live,sizeof(local_live));secure_storage_wipe(media_saved,sizeof(media_saved));secure_storage_wipe(category_favs,sizeof(category_favs));
-    log_clear();img_clear();
+    log_clear();img_disk_enable(0);img_disk_clear();
     g_private=1;g_external=0;g_log_diagnostic=0;g_lock_minutes=0;
     net_policy_set_services(0);log_set_diagnostic(0);log_set_private(1);
     tab_load(TAB_EXPLORE);
@@ -3096,7 +3106,7 @@ static void tv_input(void){
 int main(void)
 {
     init_system();
-    settings_load();saved_load();history_load();translation_config_load();
+    settings_load();img_disk_enable(!g_private);saved_load();history_load();translation_config_load();
     net_policy_set_services(g_external);log_set_diagnostic(g_log_diagnostic);log_set_private(g_private);if(g_private)g_remember=0;
     diagnostic_marker();
     if(!g_private&&!log_is_open())toast(privacy_text("Não foi possível abrir o novo log","No se pudo abrir el nuevo registro","Could not open new log"));

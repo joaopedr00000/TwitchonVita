@@ -1,7 +1,7 @@
-name: Twitch 1.35 — player experience experimental build (no release)
+name: Twitch 1.36 — experimental build (no release)
 on:
   push:
-    branches: ['features/player-experience-v135']
+    branches: ['features/v136-lab']
   workflow_dispatch:
 permissions:
   contents: read
@@ -116,6 +116,8 @@ jobs:
           sudo apt-get install -y -qq libpng-dev libjpeg-dev
           gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/image_decode_test.c src/image_decode.c -o /tmp/vt-image-test $(pkg-config --cflags --libs libpng libjpeg)
           /tmp/vt-image-test
+          gcc -std=c11 -Wall -Wextra -Werror -pthread -Isrc tests/thumb_cache_test.c src/thumb_cache.c -o /tmp/vt-thumb-cache-test $(pkg-config --cflags --libs openssl)
+          /tmp/vt-thumb-cache-test
       - name: IRC message sanitization and UTF-8 security checks
         run: |
           set -euo pipefail
@@ -210,25 +212,25 @@ jobs:
             assert cert.count(b'-----BEGIN CERTIFICATE-----')>=100
             sfo=z.read('sce_sys/param.sfo')
             assert b'VTWI00001' in sfo
-            assert b'01.35' in sfo
+            assert b'01.36' in sfo
             assert b'Twitch\x00' in sfo
             for name in ('sce_sys/icon0.png','sce_sys/livearea/contents/bg.png','sce_sys/livearea/contents/startup.png','sce_sys/livearea/contents/template.xml'):
                 assert z.read(name)==pathlib.Path(name).read_bytes(), name
-          print('PASS VitaSDK VPK, version 01.35, title ID, CA bundle and approved artwork')
+          print('PASS VitaSDK VPK, version 01.36, title ID, CA bundle and approved artwork')
           PY
           # Verify the compiled executable carries the requested build marker.
-          grep -aFq "startup: TwitchonVita 1.35" build-ci/VitaTwitch
-          pkg="Twitch-1.35-PlayerLab.vpk"
+          grep -aFq "startup: TwitchonVita 1.36-lab01" build-ci/VitaTwitch
+          pkg="Twitch-1.36-Lab01.vpk"
           cp build-ci/VitaTwitch.vpk "$pkg"
           sha256sum "$pkg" > SHA256SUMS.txt
-          printf "commit=%s\nversion=1.35\n" "$GITHUB_SHA" > BUILD-ID.txt
+          printf "commit=%s\nversion=1.36-lab01\n" "$GITHUB_SHA" > BUILD-ID.txt
       - name: Generate dependency inventory and CycloneDX SBOM
         run: python3 scripts/security_sbom.py build-ci/security-inventory sbom.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Twitch-1.35-PlayerLab-${{ github.sha }}
+          name: Twitch-1.36-Lab01-${{ github.sha }}
           path: |
-            Twitch-1.35-PlayerLab.vpk
+            Twitch-1.36-Lab01.vpk
             BUILD-ID.txt
             SHA256SUMS.txt
             ca-bundle.sha256

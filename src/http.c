@@ -25,8 +25,10 @@ int http_global_init(void)
     return rc == CURLE_OK ? 0 : -1;
 }
 
+static void native_shutdown(void);
 void http_global_term(void)
 {
+    native_shutdown();
     curl_global_cleanup();
 }
 
@@ -58,6 +60,7 @@ CURL *http_new(void)
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
+    curl_easy_setopt(c, CURLOPT_MAXCONNECTS, 3L);
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, 20L);
     curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 16L * 1024L);
@@ -156,8 +159,11 @@ finish:
 }
 
 static pthread_mutex_t native_lock=PTHREAD_MUTEX_INITIALIZER;
-void http_native_lock(void){pthread_mutex_lock(&native_lock);}
+static int native_ssl_ready,native_http_ready;
+static void native_reset_locked(void){if(native_http_ready)sceHttpTerm();if(native_ssl_ready)sceSslTerm();native_http_ready=native_ssl_ready=0;}
+void http_native_lock(void){pthread_mutex_lock(&native_lock);native_reset_locked();}
 void http_native_unlock(void){pthread_mutex_unlock(&native_lock);}
+static void native_shutdown(void){pthread_mutex_lock(&native_lock);native_reset_locked();pthread_mutex_unlock(&native_lock);}
 #define VT_NATIVE_VERIFY (SCE_HTTPS_FLAG_SERVER_VERIFY | SCE_HTTPS_FLAG_CN_CHECK | SCE_HTTPS_FLAG_NOT_AFTER_CHECK | SCE_HTTPS_FLAG_NOT_BEFORE_CHECK | SCE_HTTPS_FLAG_KNOWN_CA_CHECK)
 static int native_request(const char *url,const char *body,const char *oauth,int gql,int mode,const char *range,unsigned long long *total,size_t max_bytes,buf_t *out,long *status,volatile int *abort_flag){
     *status=0;buf_reset(out);if(out->data)out->data[0]=0;
@@ -173,13 +179,13 @@ static int native_request(const char *url,const char *body,const char *oauth,int
     if(identity&&mode!=2)return -CURLE_BAD_FUNCTION_ARGUMENT;
     if(range&&(api||identity||body||oauth))return -CURLE_BAD_FUNCTION_ARGUMENT;
     *status=0;buf_reset(out);if(out->data)out->data[0]=0;
-    int ssl=0,http=0,tpl=-1,conn=-1,req=-1,rc=-1,code=0;int stage=0;
-    char auth[160]="",chunk[4096];http_native_lock();
+    int tpl=-1,conn=-1,req=-1,rc=-1,code=0;int stage=0;
+    char auth[160]="",chunk[4096];pthread_mutex_lock(&native_lock);
 #define NATIVE(expr) do{rc=(expr);if(rc<0)goto done;}while(0)
     if(abort_flag&&*abort_flag)goto done;
     if(sceSysmoduleIsLoaded(SCE_SYSMODULE_HTTPS)!=0)NATIVE(sceSysmoduleLoadModule(SCE_SYSMODULE_HTTPS));
-    stage=1;NATIVE(sceSslInit(1024*1024));ssl=1;
-    stage=2;NATIVE(sceHttpInit(1024*1024));http=1;
+    stage=1;if(!native_ssl_ready){NATIVE(sceSslInit(1024*1024));native_ssl_ready=1;}
+    stage=2;if(!native_http_ready){NATIVE(sceHttpInit(1024*1024));native_http_ready=1;}
     stage=3;NATIVE(sceHttpsEnableOption(VT_NATIVE_VERIFY));
     stage=4;NATIVE(tpl=sceHttpCreateTemplate("VitaTwitch/1.34",SCE_HTTP_VERSION_1_1,0));
     NATIVE(sceHttpSetResolveTimeOut(tpl,3000000));NATIVE(sceHttpSetResolveRetry(tpl,1));
@@ -222,7 +228,7 @@ done:
     else {LOGI("native HTTPS: HTTP %ld bytes=%u",*status,(unsigned)out->size);if(*status)__atomic_store_n(&tls_state,2,__ATOMIC_RELAXED);}
     (void)stage;
     if(req>=0)sceHttpDeleteRequest(req);if(conn>=0)sceHttpDeleteConnection(conn);if(tpl>=0)sceHttpDeleteTemplate(tpl);
-    if(http)sceHttpTerm();if(ssl)sceSslTerm();OPENSSL_cleanse(auth,sizeof(auth));OPENSSL_cleanse(chunk,sizeof(chunk));http_native_unlock();
+    if(rc<0||body||oauth||mode)native_reset_locked();OPENSSL_cleanse(auth,sizeof(auth));OPENSSL_cleanse(chunk,sizeof(chunk));http_native_unlock();
     if(!out->data)buf_append(out,"",0);
 #undef NATIVE
     return rc<0?((abort_flag&&*abort_flag)?-CURLE_ABORTED_BY_CALLBACK:-CURLE_SSL_CONNECT_ERROR):0;

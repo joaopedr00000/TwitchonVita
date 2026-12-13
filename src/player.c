@@ -25,6 +25,7 @@
 #include "i18n.h"
 #include "ime_utf8.h"
 #include "ime_guard.h"
+#include "inlinekbd.h"
 #include "av_start.h"
 #include "playback_policy.h"
 #include "task.h"
@@ -857,18 +858,6 @@ typedef struct {
     uint64_t notice_until;
 } view_t;
 
-static SceWChar16 chat_title16[64],chat_initial16[256],chat_buffer16[256];
-static int open_chat_keyboard(vt_ime_pump_t pump,void *ctx){
-    vt_utf8_to_utf16((uint16_t*)chat_title16,64,vt_tr(VT_I_SEND_MESSAGE));
-    memset(chat_initial16,0,sizeof(chat_initial16));memset(chat_buffer16,0,sizeof(chat_buffer16));
-    SceImeDialogParam param;sceImeDialogParamInit(&param);
-    param.supportedLanguages=SCE_IME_LANGUAGE_ENGLISH|SCE_IME_LANGUAGE_SPANISH|SCE_IME_LANGUAGE_PORTUGUESE_BR|SCE_IME_LANGUAGE_FRENCH|SCE_IME_LANGUAGE_GERMAN|SCE_IME_LANGUAGE_ITALIAN|SCE_IME_LANGUAGE_RUSSIAN|SCE_IME_LANGUAGE_JAPANESE|SCE_IME_LANGUAGE_KOREAN|SCE_IME_LANGUAGE_SIMPLIFIED_CHINESE|SCE_IME_LANGUAGE_TRADITIONAL_CHINESE|SCE_IME_LANGUAGE_TURKISH;
-    param.languagesForced=SCE_FALSE;param.type=SCE_IME_TYPE_DEFAULT;param.dialogMode=SCE_IME_DIALOG_DIALOG_MODE_WITH_CANCEL;param.textBoxMode=SCE_IME_DIALOG_TEXTBOX_MODE_WITH_CLEAR;
-    param.title=chat_title16;param.maxTextLength=150;param.initialText=chat_initial16;param.inputTextBuffer=chat_buffer16;
-    int rc=vt_ime_open(&param,pump,ctx);
-    LOGI("chat: sceImeDialogInit rc=%08X",(unsigned)rc);
-    return rc;
-}
 static void frozen_release(player_frozen_frame_t *f){
     if(f&&f->tex){vita2d_wait_rendering_done();vita2d_free_texture(f->tex);memset(f,0,sizeof(*f));}
 }
@@ -1118,6 +1107,7 @@ static void draw_view(const vslot_t *frame, view_t *vw)
         ui_text_fit(nx+20,SCREEN_H-54,nw-40,C_WHITE,0.95f,vw->notice);
     }
 
+    if(vw->ime_active)inlinekbd_draw(vt_tr(VT_I_SEND_MESSAGE));
     vita2d_end_drawing();
     vita2d_common_dialog_update(); /* required by nonblocking Vita OSK */
     vita2d_wait_rendering_done();
@@ -1126,16 +1116,11 @@ static void draw_view(const vslot_t *frame, view_t *vw)
 }
 
 
-typedef struct {const vslot_t *frame;view_t *view;} ime_player_ctx_t;
-static void ime_player_pump(void *arg){
-    ime_player_ctx_t *ctx=arg;
-    draw_view(ctx->frame,ctx->view);
-}
-
 /* ------------------------------------------------------------------- main */
 
 static int player_run_impl(const player_params_t *pp, char *err, int errlen)
 {
+    if(pp->audio_only){snprintf(err,(size_t)errlen,"Audio-only deferred");return -1;}
     player_t *pl = &g_pl;
     vpipe_t *vp = &g_vp;
     vdec_t vdec;
@@ -1283,20 +1268,17 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
         if(view.translate_busy&&task_done(&translation_task)){view.translate_busy=0;last_draw=0;}
         if(view.translate_open){if(pressed&(pp->btn_back|SCE_CTRL_SELECT)){if(view.translate_busy)task_cancel(&translation_task);view.translate_open=0;last_draw=0;}pressed=0;input.touch_tap=0;}
         else if(view.ime_active){
-            SceCommonDialogStatus ime_status=sceImeDialogGetStatus();
-            if(ime_status==SCE_COMMON_DIALOG_STATUS_FINISHED){
-                SceImeDialogResult result={0};int result_rc=sceImeDialogGetResult(&result);
-                ime_player_ctx_t ime_ctx={cur>=0?&vp->slot[cur]:NULL,&view};
-                int term_rc=vt_ime_close(ime_player_pump,&ime_ctx);view.ime_active=0;
-                LOGI("chat: keyboard closed result=%08X term=%08X button=%d",(unsigned)result_rc,(unsigned)term_rc,result.button);
-                if(result_rc>=0&&result.button==SCE_IME_DIALOG_BUTTON_ENTER){
-                    char message[CHAT_TEXT_MAX];vt_utf16_to_utf8(message,sizeof(message),(const uint16_t*)chat_buffer16,256);int rc=chat_queue_message(message);
+            if(pressed&SCE_CTRL_START)inlinekbd_request_finish(0);
+            if(pressed&SCE_CTRL_SELECT)inlinekbd_request_finish(1);
+            int result=inlinekbd_pump();
+            if(result||!inlinekbd_active()){
+                view.ime_active=0;
+                if(result==1){
+                    char message[CHAT_TEXT_MAX];snprintf(message,sizeof(message),"%s",inlinekbd_text());
+                    int rc=chat_queue_message(message);
                     view.notice=vt_msg(rc==0?"Message queued (server confirmation pending)":rc==-2?"Please slow down (chat rate limit)":rc==-3?"Message empty or too long":"Failed to send chat message");view.notice_until=now_us+3000000ULL;
                 }
-                last_draw=0;
-            }else if(ime_status==SCE_COMMON_DIALOG_STATUS_NONE){
-                LOGW("chat: keyboard dialog unexpectedly ended");
-                vt_ime_close(NULL,NULL);view.ime_active=0;last_draw=0;
+                inlinekbd_wipe();last_draw=0;
             }
             pressed=0;input.touch_tap=0;
         }else if(view.profile_open){
@@ -1488,8 +1470,7 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
                 /* Composer does not depend on anonymous IRC JOIN or network readiness.
                    Queue and HTTPS confirmation handle delivery separately. */
                 view.menu=0;view.quality_menu=0;view.notice=NULL;
-                ime_player_ctx_t ime_ctx={cur>=0?&vp->slot[cur]:NULL,&view};
-                int ime_rc=open_chat_keyboard(ime_player_pump,&ime_ctx);
+                int ime_rc=inlinekbd_open("",150)?0:-1;
                 if(ime_rc>=0)view.ime_active=1;
                 else{
                     snprintf(view.chat_notice,sizeof(view.chat_notice),"%s [%08X]",vt_msg("Cannot open PS Vita keyboard"),(unsigned)ime_rc);
@@ -1721,8 +1702,9 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
          ret < 0 ? err : "");
 
     if(view.ime_active){
-        ime_player_ctx_t ime_ctx={cur>=0?&vp->slot[cur]:NULL,&view};
-        vt_ime_close(ime_player_pump,&ime_ctx);view.ime_active=0;
+        inlinekbd_request_finish(0);
+        for(int i=0;i<180&&inlinekbd_active();i++){draw_view(cur>=0?&vp->slot[cur]:NULL,&view);inlinekbd_pump();sceKernelDelayThread(8000);}
+        inlinekbd_wipe();view.ime_active=0;
     }
     if(view.viewers_busy){task_cancel(&viewer_task);while(!task_done(&viewer_task))sceKernelDelayThread(10000);}
     if(view.translate_busy){task_cancel(&translation_task);while(!task_done(&translation_task))sceKernelDelayThread(10000);}

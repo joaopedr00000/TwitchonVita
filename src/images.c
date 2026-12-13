@@ -1,5 +1,6 @@
 #include "images.h"
 #include "image_decode.h"
+#include "thumb_cache.h"
 #include "buf.h"
 #include "http.h"
 #include "log.h"
@@ -61,7 +62,7 @@ static void *worker(void *unused){
     curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,5L);
     curl_easy_setopt(c,CURLOPT_TIMEOUT,10L);}
     while(g_running){
-        char url[MAX_URL];int pick=-1,best_prio=-1,ready=0;unsigned serial=0,best_age=0,now=now_ms();
+        char url[MAX_URL];int pick=-1,best_prio=-1,ready=0,home=0;unsigned serial=0,best_age=0,now=now_ms();
         pthread_mutex_lock(&g_lock);
         for(int i=0;i<MAX_IMAGES;i++)if(g_img[i].state==IMG_READY)ready++;
         int begin=g_player?HOME_IMAGES:0,end=g_player?MAX_IMAGES:HOME_IMAGES;
@@ -71,11 +72,14 @@ static void *worker(void *unused){
             int prio=im->prio&&age<300u?2:im->prio?1:0;
             if(pick<0||prio>best_prio||(prio==best_prio&&age<best_age)){pick=i;best_prio=prio;best_age=age;}
         }
-        if(pick>=0){image_t *im=&g_img[pick];im->state=IMG_LOADING;serial=im->serial;memcpy(url,im->url,sizeof(url));}
+        if(pick>=0){image_t *im=&g_img[pick];im->state=IMG_LOADING;serial=im->serial;home=pick<HOME_IMAGES;memcpy(url,im->url,sizeof(url));}
         pthread_mutex_unlock(&g_lock);
         if(pick<0){sceKernelDelayThread(30000);continue;}
         buf_t tmp={0};long status=0;
-        int ok=http_public_get(c,url,&tmp,&status,&g_stop,VT_IMAGE_INPUT_MAX)==0&&status==200&&tmp.size>=8;
+        int hit=home&&vt_thumb_read(url,&tmp);
+        int ok=hit||(http_public_get(c,url,&tmp,&status,&g_stop,VT_IMAGE_INPUT_MAX)==0&&status==200&&tmp.size>=8);
+        if(ok&&!hit&&home&&!g_stop)vt_thumb_write(url,&tmp);
+        if(hit)LOGI("thumb disk hit bytes=%u",(unsigned)tmp.size);
         pthread_mutex_lock(&g_lock);
         image_t *im=&g_img[pick];
         if(im->state==IMG_LOADING&&im->serial==serial&&!g_clear_pending){
@@ -256,3 +260,6 @@ void img_shutdown(void){
     for(int i=0;i<g_nthreads;i++)pthread_join(g_threads[i],NULL);
     g_nthreads=0;img_clear();img_frame();
 }
+
+void img_disk_clear(void){vt_thumb_clear();img_clear();}
+void img_disk_enable(int enabled){vt_thumb_enable(enabled);}
