@@ -1,0 +1,50 @@
+name: One-time Actions cleanup 2026-12-13
+on:
+  push:
+    branches: ['maintenance/actions-cleanup-20261213']
+    paths: ['.github/workflows/actions-cleanup-20261213.yml']
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: one-time-actions-cleanup-20261213
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    if: github.repository == 'joaopedr00000/TwitchonVita' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Delete reviewed obsolete completed runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, json, subprocess, time
+          root='repos/'+os.environ['GITHUB_REPOSITORY']
+          candidates=json.loads('''[{"id":49133695324,"head_sha":"40a05bd04bee39e54da2bff59fc24394caf7d88e","run_attempt":1,"conclusion":"failure","updated_at":"2026-12-13T16:24:02Z"},{"id":49085558230,"head_sha":"4798f3f6166b58b8d45dea49041d97da7d6cbf7d","run_attempt":1,"conclusion":"failure","updated_at":"2026-12-13T08:12:02Z"},{"id":49083875206,"head_sha":"dd8bf5a1a1673cd4faec7e45b627d73605a1b194","run_attempt":1,"conclusion":"success","updated_at":"2026-12-13T07:52:26Z"},{"id":49082086405,"head_sha":"4530d64f3d27a3196391e58eb72722620ba117ac","run_attempt":1,"conclusion":"cancelled","updated_at":"2026-12-13T07:31:14Z"},{"id":47893052421,"head_sha":"4f1080db444d25a47064e2130b3ba38e6263d139","run_attempt":1,"conclusion":"success","updated_at":"2026-12-07T18:38:51Z"},{"id":46950731281,"head_sha":"4a533633cc31b08cbf932db448279adffd3821ba","run_attempt":1,"conclusion":"success","updated_at":"2026-12-02T19:22:02Z"},{"id":46949743319,"head_sha":"f87c66f48399ce45c7a252e2b4d0f3bf734c6617","run_attempt":1,"conclusion":"success","updated_at":"2026-12-02T19:21:02Z"},{"id":46948938681,"head_sha":"a26b7e156becf886e536205833eb39c95484caf3","run_attempt":1,"conclusion":"success","updated_at":"2026-12-02T19:14:20Z"},{"id":46327475210,"head_sha":"a2fae5ac95a75144fd64cb34f33f5b1ef7c924ae","run_attempt":1,"conclusion":"cancelled","updated_at":"2026-11-30T00:12:55Z"},{"id":46324311921,"head_sha":"89922032367638e4040874effb8f20d001570db7","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T23:39:35Z"},{"id":46313449907,"head_sha":"47e5cc9e1b45af034c0701ea12eff964b157fff6","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T21:42:39Z"},{"id":46312607887,"head_sha":"dff5e5f3e36520ce7b21e6481d26d972ee5354d6","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T21:33:29Z"},{"id":46311224494,"head_sha":"68c39ecd1f59b4572f6ae3a79d8eabe9bbb69f5f","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T21:18:14Z"},{"id":46297607199,"head_sha":"20a0dfff60a2fa320d27f4fe1f650088e4381369","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T18:53:53Z"},{"id":46297522763,"head_sha":"77283bcdc91956cdd249551264f22886ba73e7c0","run_attempt":1,"conclusion":"cancelled","updated_at":"2026-11-29T18:51:54Z"},{"id":46294744889,"head_sha":"c8e9704afb88224bb81f161749d62325ebb33a12","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T18:23:19Z"},{"id":46293727168,"head_sha":"c9f8aea01f7539db6426bb13f34fcbb0e68b9f61","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T18:12:42Z"},{"id":46293252182,"head_sha":"af9479d1c9a428d09036e57dd28b609d3ef5f110","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T18:07:44Z"},{"id":46292528705,"head_sha":"7f081158bbfa467ccd5e8c06e99b9ae420e554c2","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T18:00:16Z"},{"id":46244465378,"head_sha":"4f325aae70ea9cb889f26b31cd7d7b56054a27ce","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T08:52:19Z"},{"id":46243637585,"head_sha":"c4453a65d22802f67f2cd3e442e8a9abf55903f6","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T08:41:28Z"},{"id":46242848523,"head_sha":"2c116915acfbf4dcc8746858de4c839034022670","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T08:31:14Z"},{"id":46242662602,"head_sha":"31d168e0f9c0b30b47fb39bb34f0a533a1317f2e","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T08:28:42Z"},{"id":46241764177,"head_sha":"0c1bb6e20358f9f33297a44c8ba224de7e33c421","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T08:17:24Z"},{"id":46241500245,"head_sha":"f7f60fa9eecb697c91556e8050841adbe1614753","run_attempt":1,"conclusion":"success","updated_at":"2026-11-29T08:13:42Z"},{"id":46119402146,"head_sha":"ee24fd4bc63e127b7fbb8b3e81cf719799416552","run_attempt":1,"conclusion":"failure","updated_at":"2026-11-28T07:03:21Z"},{"id":46118799238,"head_sha":"730dc94350270e797e34c55c4e18ed798ed6f08f","run_attempt":1,"conclusion":"success","updated_at":"2026-11-28T06:57:09Z"},{"id":46117762272,"head_sha":"7a4171b0b178f95ae7d5f01ddaad95b14186e916","run_attempt":1,"conclusion":"success","updated_at":"2026-11-28T06:42:54Z"},{"id":46116732756,"head_sha":"095ab898741d953d671f3e2961cb27965b96912e","run_attempt":1,"conclusion":"success","updated_at":"2026-11-28T06:29:45Z"},{"id":46106224936,"head_sha":"f9b0505b95e679bd2d2ce18e9a4a0576445bbaf0","run_attempt":1,"conclusion":"success","updated_at":"2026-11-28T04:10:49Z"},{"id":46103203880,"head_sha":"1f7c1b8b35b93a0941eb1a7857559ced3f542de0","run_attempt":1,"conclusion":"success","updated_at":"2026-11-28T03:31:46Z"},{"id":46102493808,"head_sha":"5f00c3eb63cb69a8ac7caeb9d34ae01fa6b65fac","run_attempt":1,"conclusion":"success","updated_at":"2026-11-28T03:23:06Z"},{"id":46102130833,"head_sha":"a7db12c385baa7bda91c4fb2a256eca8fa4f76a4","run_attempt":1,"conclusion":"success","updated_at":"2026-11-28T03:18:18Z"},{"id":46100870605,"head_sha":"821a7163dd343f33ff66011cda82d58bef05fc0f","run_attempt":1,"conclusion":"success","updated_at":"2026-11-28T03:02:56Z"},{"id":46099229883,"head_sha":"3c08bbaaa3d95905a1af2161b614b0af0945c800","run_attempt":1,"conclusion":"success","updated_at":"2026-11-28T02:41:39Z"},{"id":46099191818,"head_sha":"d37940e18d91853441c0683542525e1cbfabebcb","run_attempt":1,"conclusion":"success","updated_at":"2026-11-28T02:41:08Z"},{"id":46099180251,"head_sha":"7f5084dde71a7c6ffd64d9dc18bdfe19382f3fb2","run_attempt":1,"conclusion":"success","updated_at":"2026-11-28T02:40:40Z"},{"id":46097579491,"head_sha":"8e823991e94e4c99f3e97494ddab38b1007edb10","run_attempt":1,"conclusion":"success","updated_at":"2026-11-28T02:21:55Z"},{"id":46053351657,"head_sha":"2cd01f94dc5d4f19815e75f87e37edc51ffa9e0b","run_attempt":1,"conclusion":"success","updated_at":"2026-11-27T18:59:21Z"},{"id":45970541969,"head_sha":"e24da36054ad19fdaf2812f3f520d0234228caf7","run_attempt":1,"conclusion":"success","updated_at":"2026-11-27T09:04:26Z"},{"id":45969165439,"head_sha":"a4afb770a2f5720acfc98dd13cd649eb0a3168fd","run_attempt":1,"conclusion":"success","updated_at":"2026-11-27T08:54:12Z"}]''')
+          keep=set([49132624645,49085029663,49083633475,49082208848,46328573310,46327537500,46119449646,46100788761,46099154673,46054113272])
+          own=int(os.environ['GITHUB_RUN_ID'])
+          def api(path,*args):
+              return subprocess.check_output(['gh','api',path,*args],text=True)
+          removed=skipped=failed=0
+          for old in candidates:
+              i=old['id']
+              if i in keep or i==own:
+                  skipped+=1;continue
+              endpoint=f'{root}/actions/runs/{i}'
+              try:
+                  cur=json.loads(api(endpoint))
+                  if cur['status']!='completed' or any(cur.get(k)!=v for k,v in old.items()) or (cur.get('head_branch','').startswith('release/') and cur.get('conclusion')=='success'):
+                      skipped+=1;print(f'Skipped changed or protected run {i}',flush=True);continue
+                  api(endpoint,'-X','DELETE','--silent')
+                  removed+=1;print(f'Deleted {i}',flush=True)
+                  time.sleep(0.25)
+              except Exception as e:
+                  failed+=1;print(f'Failed {i}: {e}',flush=True)
+          summary=f'Reviewed: {len(candidates)}\nRemoved: {removed}\nSkipped: {skipped}\nFailed: {failed}\nProtected: {len(keep)}\n'
+          print(summary,flush=True)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write(summary)
+          raise SystemExit(bool(failed))
+          PY
