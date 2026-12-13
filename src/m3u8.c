@@ -53,7 +53,7 @@ typedef struct {
 
 int m3u8_parse_master(const char *text, m3u8_variant_t *out, int max)
 {
-    static char line[M3U8_URL_MAX + 64];
+    char line[M3U8_URL_MAX + 64];
     media_name_t names[M3U8_MAX_VARIANTS];
     int nnames = 0, count = 0, pending = 0;
     m3u8_variant_t cur;
@@ -146,7 +146,7 @@ static int collect_ad_ranges(const char *text,ad_range_t *ranges,char *line,size
         get_attr(line,"CLASS",cls,sizeof(cls));
         get_attr(line,"ID",id,sizeof(id));
         int source=!strcmp(cls,"twitch-stream-source");
-        int ad=!strcmp(cls,"twitch-stitched-ad")||!strncmp(id,"stitched-ad-",12);
+        int ad=!strcmp(cls,"twitch-stitched-ad")||!strncmp(id,"stitched-ad-",12)||get_attr(line,"X-TV-TWITCH-AD-COMMERCIAL-ID",v,sizeof(v));
         if(source){
             if(!get_attr(line,"X-TV-TWITCH-STREAM-SOURCE",v,sizeof(v)))continue;
             if(!strcmp(v,"live"))ad=0;
@@ -181,7 +181,7 @@ static int date_is_ad(double date,const ad_range_t *ranges,int count)
 
 int m3u8_parse_media(const char *text, const char *base_url, m3u8_media_t *out)
 {
-    static char line[8192];
+    char line[8192];
     const char *p = text;
     ad_range_t ranges[AD_RANGES];
     double program_date=-1;

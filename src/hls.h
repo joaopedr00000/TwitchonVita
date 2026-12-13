@@ -27,7 +27,7 @@ typedef struct {
     const char *channel,*oauth;
     int width,height;
     float fps;
-    char *backup_url; /* caller-owned M3U8_URL_MAX buffer, NULL disables probing */
+    m3u8_variant_t *backup_url; /* caller-owned complete rendition, NULL disables probing */
     char error[128];
 
     pthread_t thread;
@@ -38,9 +38,9 @@ typedef struct {
 } hls_t;
 
 int hls_start(hls_t *h, const char *media_url, pktqueue_t *vq, pktqueue_t *aq, int live_edge,
-              const char *channel,const char *oauth,int width,int height,float fps,char *backup_url);
+              const char *channel,const char *oauth,int width,int height,float fps,m3u8_variant_t *backup_url);
 int hls_start_recorded(hls_t *h,const char *media_url,pktqueue_t *vq,pktqueue_t *aq,int start_seconds);
-int hls_start_capture(hls_t *h,const char *url,pktqueue_t *vq,pktqueue_t *aq,int edge,const char *channel,const char *oauth,int width,int height,float fps,char *backup,m3u8_preview_t *capture);
+int hls_start_capture(hls_t *h,const char *url,pktqueue_t *vq,pktqueue_t *aq,int edge,const char *channel,const char *oauth,int width,int height,float fps,m3u8_variant_t *backup,m3u8_preview_t *capture);
 int hls_start_preview(hls_t *h,const char *playlist,pktqueue_t *vq,pktqueue_t *aq,int start);
 int hls_start_clip(hls_t *h,const char *url,pktqueue_t *vq,pktqueue_t *aq,int duration,int start);
 int hls_clip_probe(const char *url,int *w,int *h,float *fps,volatile int *abort);

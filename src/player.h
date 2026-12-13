@@ -49,7 +49,7 @@ typedef struct {
     const char *translation_url,*translation_target;
     int diagnostics;
     int idle_lock_minutes; /* 0 disables inactivity exit */
-    char *ad_backup_url; /* optional M3U8_URL_MAX output */
+    m3u8_variant_t *ad_backup_url; /* optional alternate rendition output */
     int *volume;
     m3u8_variant_t *const *variants; /* existing compatible live variants */
     int variant_count, variant_current;

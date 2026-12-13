@@ -1,5 +1,6 @@
 #include "i18n.h"
 #include "twitch.h"
+#include "ad_policy.h"
 #include "json.h"
 #include "log.h"
 #include <ctype.h>
@@ -1480,39 +1481,42 @@ int twitch_get_variants(const char *channel,const char *oauth,m3u8_variant_t *ou
  * renditions. Probe current media, not just the master playlist. The caller
  * reopens its decoder rather than mixing timestamps from two HLS sessions. */
 int twitch_find_clean_variant(const char *channel,const char *oauth,const char *current,
-                              int width,int height,float fps,char *out,
+                              int width,int height,float fps,m3u8_variant_t *out,
                               volatile int *abort_flag)
 {
     static m3u8_variant_t variants[M3U8_MAX_VARIANTS];
     static m3u8_media_t media;
-    static const char *profiles[]={"embed","popout"};
-    char err[160];
-    buf_t pl={0};
-    CURL *c=http_new();
-    if(!c)return 0;
+    static const char *profiles[]={"embed","popout","autoplay"};
+    char err[160];buf_t pl={0};CURL *c=http_new();
+    if(!out||!c){http_free(c);return 0;}
     int found=0;
-    for(int p=0;p<2&&!found&&!*abort_flag;p++){
+    curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,3L);
+    curl_easy_setopt(c,CURLOPT_TIMEOUT,5L);
+    for(int p=0;p<3&&!found&&!(abort_flag&&*abort_flag);p++){
         int n=get_variants_profile(channel,oauth,profiles[p],variants,M3U8_MAX_VARIANTS,
                                    err,sizeof(err),abort_flag);
-        for(int i=0;i<n&&!*abort_flag;i++){
+        int best=-1,low=-1;long score=-1,low_score=0;
+        for(int i=0;i<n;i++){
             const m3u8_variant_t *v=&variants[i];
-            if(v->audio_only||v->width!=width||v->height!=height||
-               (fps>0&&v->fps>0&&(v->fps-fps>1.0f||fps-v->fps>1.0f))||
-               strncmp(v->url,"https://",8)||!strcmp(v->url,current))continue;
-            long status=0;
+            long rank=vt_ad_rank(v,width,height,fps);
+            if(rank<0||strncmp(v->url,"https://",8)||!strcmp(v->url,current))continue;
+            if(rank>score){best=i;score=rank;}
+            if(low<0||rank<low_score){low=i;low_score=rank;}
+        }
+        int choices[]={best,low};
+        for(int k=0;k<2&&!(abort_flag&&*abort_flag);k++){
+            int i=choices[k];if(i<0||(k&&i==choices[0]))continue;
+            const m3u8_variant_t *v=&variants[i];long status=0;
             if(http_media_get(c,CURLE_OK,v->url,&pl,&status,abort_flag)==0&&status==200&&
-               m3u8_parse_media((const char *)pl.data,v->url,&media)==0&&
-               !media.ended&&media.count>=2&&
-               !media.seg[media.count-1].is_ad&&!media.seg[media.count-2].is_ad){
-                snprintf(out,M3U8_URL_MAX,"%s",v->url);
-                found=1;
-                LOGI("hls: alternate clean rendition found (%s)",profiles[p]);
+               m3u8_parse_media((const char*)pl.data,v->url,&media)==0&&vt_ad_clean_tail(&media)){
+                *out=*v;found=1;
+                LOGW("AD clean fallback profile=%d width=%d height=%d fps=%.1f",p,v->width,v->height,v->fps);
+                break;
             }
-            break; /* one compatible rendition per profile */
+            LOGI("AD candidate rejected profile=%d width=%d height=%d HTTP=%ld",p,v->width,v->height,status);
         }
     }
-    buf_free(&pl);
-    http_free(c);
-    return found;
+    buf_free(&pl);http_free(c);return found;
 }
+
 #endif

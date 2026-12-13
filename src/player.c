@@ -1556,7 +1556,7 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
             ret = -1;
             break;
         }
-        if(pl->hls.finished && pp->ad_backup_url && pp->ad_backup_url[0]) {
+        if(pl->hls.finished && pp->ad_backup_url && pp->ad_backup_url->url[0]) {
             ret=PLAYER_AD_SWITCH;
             break;
         }
