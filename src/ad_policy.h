@@ -1,6 +1,7 @@
 #ifndef VT_AD_POLICY_H
 #define VT_AD_POLICY_H
 #include "m3u8.h"
+#include <string.h>
 #define VT_AD_MAX_PROBES 3
 #define VT_AD_PROBE_INTERVAL_US 12000000ULL
 #define VT_AD_RESTORE_INTERVAL_US 15000000ULL
@@ -27,5 +28,23 @@ static inline int vt_ad_restore_tail(const m3u8_media_t *m){
 /* A clean original edge always wins over a completed ad-search result. */
 static inline int vt_ad_accept(int restore,int edge_ad,int in_ad,int cancelled,int found){
     return !cancelled&&found&&(restore?(!edge_ad&&!in_ad):(edge_ad&&in_ad));
+}
+/* Cached selection ranks lower-resolution video by quality, skipping the
+ * currently playing URL and empty/invalid entries. */
+static inline int vt_ad_pick_cached(const m3u8_variant_t *v,int n,const char *current,int w,int h,float fps){
+    int pick=-1;long best=-1;
+    for(int i=0;v&&i<n&&i<M3U8_MAX_VARIANTS;i++){
+        if(strncmp(v[i].url,"https://",8)||!strcmp(v[i].url,current))continue;
+        long rank=vt_ad_rank(&v[i],w,h,fps);
+        if(rank>best){best=rank;pick=i;}
+    }
+    return pick;
+}
+static inline int vt_ad_clean_start(const m3u8_media_t *m,int start){
+    if(!m||m->count<1||m->count>M3U8_MAX_SEGMENTS||start<0||start>=m->count)return start;
+    if(m->seg[m->count-1].is_ad)return start;
+    int i=m->count-1;
+    while(i>start&&!m->seg[i-1].is_ad)i--;
+    return i;
 }
 #endif

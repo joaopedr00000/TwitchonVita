@@ -1495,6 +1495,7 @@ int twitch_find_clean_variant(const char *channel,const char *oauth,const char *
     for(int p=0;p<4&&!found&&!(abort_flag&&*abort_flag);p++){
         int n=get_variants_profile(channel,oauth,profiles[p],variants,M3U8_MAX_VARIANTS,
                                    err,sizeof(err),abort_flag);
+        LOGW("AD profile=%d variants=%d",p,n);
         int best=-1,low=-1;long score=-1,low_score=0;
         for(int i=0;i<n;i++){
             const m3u8_variant_t *v=&variants[i];
@@ -1507,13 +1508,14 @@ int twitch_find_clean_variant(const char *channel,const char *oauth,const char *
         for(int k=0;k<2&&!(abort_flag&&*abort_flag);k++){
             int i=choices[k];if(i<0||(k&&i==choices[0]))continue;
             const m3u8_variant_t *v=&variants[i];long status=0;
-            if(http_media_get(c,CURLE_OK,v->url,&pl,&status,abort_flag)==0&&status==200&&
-               m3u8_parse_media((const char*)pl.data,v->url,&media)==0&&vt_ad_clean_tail(&media)){
+            int net=http_media_get(c,CURLE_OK,v->url,&pl,&status,abort_flag);
+            int parsed=net==0&&status==200?m3u8_parse_media((const char*)pl.data,v->url,&media):-1;
+            if(parsed==0&&vt_ad_clean_tail(&media)){
                 *out=*v;found=1;
                 LOGW("AD clean fallback profile=%d width=%d height=%d fps=%.1f",p,v->width,v->height,v->fps);
                 break;
             }
-            LOGI("AD candidate rejected profile=%d width=%d height=%d HTTP=%ld",p,v->width,v->height,status);
+            LOGW("AD candidate rejected profile=%d width=%d height=%d HTTP=%ld net=%d parsed=%d tail_ad=%d",p,v->width,v->height,status,net,parsed,parsed==0&&media.count>0?media.seg[media.count-1].is_ad:-1);
         }
     }
     buf_free(&pl);http_free(c);return found;
