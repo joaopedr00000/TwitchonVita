@@ -1,0 +1,64 @@
+name: Publish verified Twitch 1.36 Lab01 preview
+on:
+  push:
+    branches: ['release/v1.36-lab01']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: twitch-v136-lab01-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'joaopedr00000/TwitchonVita' && github.ref == 'refs/heads/release/v1.36-lab01'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Twitch-1.36-Lab01-a361f8617780ca7c4b490ba68d8a99d2384e1964
+          run-id: 49082208848
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Verify exact tested VPK and publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/49082208848" --jq '.head_sha')" = 'a361f8617780ca7c4b490ba68d8a99d2384e1964'
+          test "$(gh api "repos/$GH_REPO/actions/runs/49082208848" --jq '.conclusion')" = success
+          grep -Fx 'commit=a361f8617780ca7c4b490ba68d8a99d2384e1964' dist/BUILD-ID.txt
+          grep -Fx 'version=1.36-lab01' dist/BUILD-ID.txt
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          python3 - <<'PY'
+          import pathlib,zipfile
+          pkg=pathlib.Path('dist/Twitch-1.36-Lab01.vpk')
+          assert pkg.stat().st_size>500000
+          with zipfile.ZipFile(pkg) as z:
+              assert z.testzip() is None
+              assert 'eboot.bin' in z.namelist()
+              sfo=z.read('sce_sys/param.sfo')
+              assert b'01.36' in sfo and b'VTWI00001' in sfo
+              assert z.read('ca/cacert.pem').count(b'-----BEGIN CERTIFICATE-----')>=100
+              for name in ('sce_sys/icon0.png','sce_sys/livearea/contents/bg.png','sce_sys/livearea/contents/startup.png','sce_sys/livearea/contents/template.xml'):
+                  assert z.read(name)==pathlib.Path(name).read_bytes()
+          PY
+          (cd dist && sha256sum Twitch-1.36-Lab01.vpk > SHA256SUMS-release.txt)
+          actual="$(sha256sum dist/Twitch-1.36-Lab01.vpk | cut -d ' ' -f 1)"
+          printf '\nSHA-256: `%s`\n' "$actual" >> RELEASE-1.36-Lab01.md
+          if ! gh release view v1.36-lab01 --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release create v1.36-lab01 --repo "$GH_REPO" --target 'a361f8617780ca7c4b490ba68d8a99d2384e1964' --title "Twitch 1.36 Lab01" --notes-file RELEASE-1.36-Lab01.md --draft --prerelease
+          fi
+          test "$(gh release view v1.36-lab01 --repo "$GH_REPO" --json isDraft --jq '.isDraft')" = true
+          gh release upload v1.36-lab01 dist/Twitch-1.36-Lab01.vpk dist/SHA256SUMS-release.txt dist/BUILD-ID.txt dist/ca-bundle.sha256 dist/sbom.cdx.json --repo "$GH_REPO" --clobber
+          release_id="$(gh api "repos/$GH_REPO/releases" --paginate --jq '.[] | select(.tag_name=="v1.36-lab01" and .draft==true) | .id')"
+          test -n "$release_id"
+          remote="$(gh api "repos/$GH_REPO/releases/$release_id" --jq '.assets[] | select(.name=="Twitch-1.36-Lab01.vpk") | .digest')"
+          test "$remote" = "sha256:$actual"
+          gh release edit v1.36-lab01 --repo "$GH_REPO" --draft=false --prerelease --latest=false --notes-file RELEASE-1.36-Lab01.md
+          gh release view v1.36-lab01 --repo "$GH_REPO" --json url,tagName,isDraft,isPrerelease,assets
