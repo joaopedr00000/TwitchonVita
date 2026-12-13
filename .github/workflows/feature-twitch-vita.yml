@@ -1,7 +1,7 @@
-name: Twitch 1.36 — experimental build (no release)
+name: Twitch 1.36 AdLab04 — verified preview
 on:
   push:
-    branches: ['features/v136-adblock-lab']
+    branches: ['release/v1.36-adlab04']
   workflow_dispatch:
 permissions:
   contents: read
@@ -179,7 +179,7 @@ jobs:
           cmake -DINPUT="$PWD/assets/cacert.pem" -DOUTPUT=/tmp/vt-ca/vt_ca_bundle.h -P cmake/embed_ca.cmake
           gcc -Wall -Wextra -Werror -Isrc -I/tmp/vt-ca tests/tls_trust_test.c src/tls_trust.c -o /tmp/vt-ca/test $(pkg-config --cflags --libs libcurl openssl)
           /tmp/vt-ca/test
-      - name: Compile Twitch 1.35 with VitaSDK
+      - name: Compile Twitch 1.36 AdLab04 with VitaSDK
         shell: bash
         run: |
           set -euo pipefail
@@ -244,3 +244,51 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+
+  publish-adlab04:
+    needs: [host-unit-tests, vita-sdk-vpk]
+    if: github.repository == 'joaopedr00000/TwitchonVita' && github.ref == 'refs/heads/release/v1.36-adlab04'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Twitch-1.36-AdLab04-${{ github.sha }}
+          path: dist
+      - name: Verify and publish exact approved preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Fx "commit=$GITHUB_SHA" dist/BUILD-ID.txt
+          grep -Fx 'version=1.36-adlab04' dist/BUILD-ID.txt
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile('dist/Twitch-1.36-AdLab04.vpk') as z:
+              assert z.testzip() is None
+              assert 'eboot.bin' in z.namelist()
+              sfo=z.read('sce_sys/param.sfo')
+              assert b'01.36' in sfo and b'VTWI00001' in sfo
+          PY
+          (cd dist && sha256sum Twitch-1.36-AdLab04.vpk > SHA256SUMS-release.txt)
+          actual="$(sha256sum dist/Twitch-1.36-AdLab04.vpk | cut -d ' ' -f 1)"
+          printf '\nBuild commit: `%s`\n\nSHA-256: `%s`\n' "$GITHUB_SHA" "$actual" >> RELEASE-1.36-AdLab04.md
+          if ! gh release view v1.36-adlab04 --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release create v1.36-adlab04 --repo "$GH_REPO" --target "$GITHUB_SHA" --title "Twitch 1.36 AdLab04" --notes-file RELEASE-1.36-AdLab04.md --draft --prerelease
+          fi
+          test "$(gh release view v1.36-adlab04 --repo "$GH_REPO" --json isDraft --jq '.isDraft')" = true
+          gh release upload v1.36-adlab04 dist/Twitch-1.36-AdLab04.vpk dist/SHA256SUMS-release.txt dist/BUILD-ID.txt dist/ca-bundle.sha256 dist/sbom.cdx.json --repo "$GH_REPO" --clobber
+          release_id="$(gh api "repos/$GH_REPO/releases" --paginate --jq '.[] | select(.tag_name=="v1.36-adlab04" and .draft==true) | .id')"
+          test -n "$release_id"
+          remote="$(gh api "repos/$GH_REPO/releases/$release_id" --jq '.assets[] | select(.name=="Twitch-1.36-AdLab04.vpk") | .digest')"
+          test "$remote" = "sha256:$actual"
+          gh release edit v1.36-adlab04 --repo "$GH_REPO" --draft=false --prerelease --latest=false --notes-file RELEASE-1.36-AdLab04.md
+          gh release view v1.36-adlab04 --repo "$GH_REPO" --json url,isDraft,isPrerelease,assets
