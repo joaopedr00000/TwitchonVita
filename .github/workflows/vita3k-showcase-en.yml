@@ -1,0 +1,65 @@
+name: Vita3K English showcase (real screenshots)
+on:
+  push:
+    branches: ['test/vita3k-showcase-en']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install emulator runtime and virtual display
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth xdotool openbox imagemagick libgl1-mesa-dri libegl1 libglx-mesa0 mesa-vulkan-drivers libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 libpulse0 libasound2t64 libwayland-client0
+      - name: Download official emulator, firmware and exact published VPK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p capture
+          curl --fail --location --retry 2 --silent --show-error https://github.com/Vita3K/Vita3K/releases/download/continuous/Vita3K-x86_64.AppImage -o vita3k.AppImage
+          chmod +x vita3k.AppImage
+          ./vita3k.AppImage --appimage-extract >/dev/null
+          curl --fail --location --retry 2 --silent --show-error 'https://dus01.psv.update.playstation.net/update/psv/image/2022_0209/rel_f2c7b12fe85496ec88a0391b514d6e3b/PSVUPDAT.PUP' -o firmware.pup
+          curl --fail --location --retry 2 --silent --show-error 'https://dus01.psp2.update.playstation.net/update/psp2/image/2022_0209/sd_59dcf059d3328fb67be7e51f8aa33418/PSP2UPDAT.PUP?dest=us' -o font.pup
+          curl --fail --location --retry 2 --silent --show-error 'https://github.com/joaopedr00000/TwitchonVita/releases/download/v1.36/Twitch-1.36-AdLab04.vpk' -o Twitch.vpk
+          echo 'dc2b14af30914380b930da879ec3c52fcbdb9d42bfa692132fabc5b0b7d2d25a  Twitch.vpk' | sha256sum -c -
+          unzip -tq Twitch.vpk
+          echo 'Unmodified published v1.36 VPK, SHA256 dc2b14af30914380b930da879ec3c52fcbdb9d42bfa692132fabc5b0b7d2d25a' > capture/provenance.txt
+      - name: Install official firmware and run published app in English
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          SDL_AUDIODRIVER: dummy
+          QT_QPA_PLATFORM: xcb
+          LC_ALL: C.UTF-8
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOME="$RUNNER_TEMP/vita-home"
+          export XDG_DATA_HOME="$HOME/.local/share"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          mkdir -p "$HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
+          EMU="$PWD/squashfs-root/AppRun"
+          xvfb-run -a "$EMU" --version >> capture/provenance.txt 2>&1 || true
+          xvfb-run -a timeout 120 "$EMU" --firmware "$PWD/firmware.pup" > capture/firmware-install.log 2>&1
+          xvfb-run -a timeout 120 "$EMU" --firmware "$PWD/font.pup" > capture/font-install.log 2>&1
+          fs="$(find "$HOME" "$PWD/squashfs-root" -type d -name ux0 -print -quit 2>/dev/null)"
+          test -n "$fs"
+          fs="$(dirname "$fs")"
+          mkdir -p "$fs/ux0/app/VTWI00001" "$fs/ux0/data/VitaTwitch"
+          unzip -oq Twitch.vpk -d "$fs/ux0/app/VTWI00001"
+          printf 'lang=en\nregion=\ntouch=1\ntv_layout=0\npersist_session=0\nprivate=0\nexternal=0\n' > "$fs/ux0/data/VitaTwitch/settings.txt"
+          export EMU fs
+          xvfb-run -a -s '-screen 0 960x544x24 +extension GLX' bash scripts/vita3k-showcase-en.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: Vita3K-English-capture-candidates
+          path: capture/
+          retention-days: 14
+          if-no-files-found: warn
