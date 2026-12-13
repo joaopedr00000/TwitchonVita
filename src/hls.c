@@ -14,6 +14,7 @@
 #include "log.h"
 
 #include <stdio.h>
+#include <openssl/crypto.h>
 #include <string.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/cpu.h>
@@ -137,6 +138,62 @@ int hls_clip_probe(const char *url,int *w,int *h,float *fps,volatile int *abort)
     if(!rc)rc=mp4_clip_info(meta.data,meta.size,w,h,fps);
     clip_reader_free(&r);buf_free(&meta);return rc;
 }
+/* One background probe per player. The downloader owns all scheduling and
+ * joins the worker before returning. Candidate data is read only after join.
+ * The worker owns its copied credentials and never touches decoder queues. */
+typedef struct {
+    pthread_t thread;
+    int started,restore,found;
+    volatile int abort;
+    int done;
+    char channel[64],oauth[128],current[M3U8_URL_MAX];
+    int width,height;
+    float fps;
+    m3u8_variant_t original,result;
+} ad_probe_t;
+static void *ad_probe_run(void *arg){
+    ad_probe_t *j=arg;
+    sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(),SCE_KERNEL_CPU_MASK_USER_2);
+    if(j->restore){
+        static m3u8_media_t media;
+        CURL *c=http_new();buf_t b={0};long status=0;
+        if(c){
+            curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,3L);
+            curl_easy_setopt(c,CURLOPT_TIMEOUT,5L);
+            if(!j->abort&&http_media_get(c,CURLE_OK,j->original.url,&b,&status,&j->abort)==0&&status==200&&
+               m3u8_parse_media((const char*)b.data,j->original.url,&media)==0&&vt_ad_restore_tail(&media)){
+                j->result=j->original;j->found=1;
+            }
+        }
+        buf_free(&b);http_free(c);
+    }else{
+        j->found=twitch_find_clean_variant(j->channel,j->oauth,j->current,j->width,j->height,j->fps,&j->result,&j->abort);
+    }
+    OPENSSL_cleanse(j->oauth,sizeof(j->oauth));OPENSSL_thread_stop();
+    __atomic_store_n(&j->done,1,__ATOMIC_RELEASE);
+    return NULL;
+}
+static int ad_probe_start(ad_probe_t *j,const hls_t *h,int restore){
+    if(j->started)return 0;
+    memset(j,0,sizeof(*j));j->restore=restore;
+    if(restore){if(!h->ad_original)return 0;j->original=*h->ad_original;}
+    else{
+        snprintf(j->channel,sizeof(j->channel),"%s",h->channel?h->channel:"");
+        snprintf(j->oauth,sizeof(j->oauth),"%s",h->oauth?h->oauth:"");
+        snprintf(j->current,sizeof(j->current),"%s",h->url);
+        j->width=h->width;j->height=h->height;j->fps=h->fps;
+    }
+    pthread_attr_t attr;
+    if(pthread_attr_init(&attr)!=0){OPENSSL_cleanse(j->oauth,sizeof(j->oauth));return 0;}
+    int rc=pthread_attr_setstacksize(&attr,512*1024);
+    if(!rc)rc=pthread_create(&j->thread,&attr,ad_probe_run,j);
+    pthread_attr_destroy(&attr);
+    if(rc){OPENSSL_cleanse(j->oauth,sizeof(j->oauth));return 0;}
+    j->started=1;return 1;
+}
+static void ad_probe_join(ad_probe_t *j){
+    if(j->started){pthread_join(j->thread,NULL);j->started=0;}
+}
 static void *hls_thread(void *argp)
 {
     hls_t *h = argp;
@@ -148,7 +205,8 @@ static void *hls_thread(void *argp)
     int vod_index=-1,vod_loaded=0,media_valid=0,vod_sequence_known=0;
     long long vod_sequence=0;
     int fails = 0, segment_failures = 0, ad_attempts = 0;
-    unsigned long long ad_next_probe=0;
+    unsigned long long ad_next_probe=0,restore_next=sceKernelGetProcessTimeWide()+VT_AD_RESTORE_INTERVAL_US;
+    ad_probe_t probe={0};
     unsigned long long last_new = sceKernelGetProcessTimeWide();
     long status = 0;
 
@@ -256,26 +314,16 @@ static void *hls_thread(void *argp)
 
             if (!h->recorded&&s->is_ad) {
                 if (!h->in_ad) {
-                    LOGI("hls: SSAI break detected; filtering ad segments");
+                    LOGW("AD break detected");
                     demux_discontinuity(h);
                 }
                 h->in_ad = 1;
-                /* Only probe if the live edge is still advertising. If clean
-                 * content is already in this playlist, just resume it. */
-                if(h->backup_url&&h->channel&&media.seg[media.count-1].is_ad&&
-                   vt_ad_probe_due(ad_attempts,sceKernelGetProcessTimeWide(),ad_next_probe)){
-                    ad_attempts++;
-                    LOGW("AD probe attempt=%d",ad_attempts);
-                    int clean=twitch_find_clean_variant(h->channel,h->oauth,h->url,
-                        h->width,h->height,h->fps,h->backup_url,&h->abort_req);
-                    ad_next_probe=sceKernelGetProcessTimeWide()+VT_AD_PROBE_INTERVAL_US;
-                    if(clean&&!h->abort_req)goto done;
-                    LOGW("AD no clean candidate attempt=%d",ad_attempts);
-                }
+                /* The independent probe is scheduled below; keep polling original HLS. */
                 continue;
             }
             if (h->in_ad) {
-                LOGI("hls: live content resumed");
+                LOGW("AD original content resumed");
+                if(probe.started&&!probe.restore)probe.abort=1;
                 demux_discontinuity(h);
                 ad_attempts=0;ad_next_probe=0;
             }
@@ -340,6 +388,33 @@ static void *hls_thread(void *argp)
             h->segments_done++;
         }
 
+        if(!h->recorded&&h->backup_url&&media.count&&!media.ended&&h->running){
+            int edge_ad=media.seg[media.count-1].is_ad;
+            unsigned long long now=sceKernelGetProcessTimeWide();
+            if(probe.started){
+                if((probe.restore&&(edge_ad||h->in_ad))||(!probe.restore&&!edge_ad))probe.abort=1;
+                if(__atomic_load_n(&probe.done,__ATOMIC_ACQUIRE)){
+                    ad_probe_join(&probe);
+                    if(vt_ad_accept(probe.restore,edge_ad,h->in_ad,probe.abort,probe.found)&&!h->abort_req){
+                        *h->backup_url=probe.result;
+                        LOGW("AD switch ready restore=%d width=%d height=%d",probe.restore,probe.result.width,probe.result.height);
+                        goto done;
+                    }
+                    LOGW("AD probe finished restore=%d found=%d cancelled=%d",probe.restore,probe.found,probe.abort);
+                    if(probe.restore)restore_next=now+VT_AD_RESTORE_INTERVAL_US;
+                    else ad_next_probe=now+VT_AD_PROBE_INTERVAL_US;
+                }
+            }
+            if(!probe.started){
+                if(edge_ad&&h->in_ad&&h->ad_probe_allowed&&h->channel&&vt_ad_probe_due(ad_attempts,now,ad_next_probe)){
+                    ad_attempts++;ad_next_probe=now+VT_AD_PROBE_INTERVAL_US;
+                    LOGW("AD async probe attempt=%d started=%d",ad_attempts,ad_probe_start(&probe,h,0));
+                }else if(!edge_ad&&!h->in_ad&&h->ad_original&&now>=restore_next){
+                    restore_next=now+VT_AD_RESTORE_INTERVAL_US;
+                    LOGW("AD restore probe started=%d",ad_probe_start(&probe,h,1));
+                }
+            }
+        }
         if(h->recorded){
             vod_index=media.first_index+media.count;
             if(vod_index>=media.total_segments){if(media.ended||h->preview_playlist)break;vod_loaded=0;sleep_ms_while_running(h,2000);}
@@ -359,22 +434,25 @@ static void *hls_thread(void *argp)
     }
 
 done:
+    if(probe.started){probe.abort=1;ad_probe_join(&probe);}
+    OPENSSL_cleanse(probe.oauth,sizeof(probe.oauth));
     if(!h->recorded&&h->capture&&media_valid)live_snapshot(h->capture,&media,next_seq);
     buf_free(&pl);
     buf_free(&seg);
     http_free(c);
+    OPENSSL_thread_stop();
     h->finished = 1;
     return NULL;
 }
 
 static int hls_start_mode(hls_t *h, const char *media_url, pktqueue_t *vq, pktqueue_t *aq, int live_edge,
-              const char *channel,const char *oauth,int width,int height,float fps,m3u8_variant_t *backup_url,int recorded,int start_seconds,const char *preview,m3u8_preview_t *capture)
+              const char *channel,const char *oauth,int width,int height,float fps,m3u8_variant_t *backup_url,int recorded,int start_seconds,const char *preview,const m3u8_variant_t *original,int probe_allowed,m3u8_preview_t *capture)
 {
     memset(h, 0, sizeof(*h));
     h->recorded=recorded;h->start_seconds=start_seconds;if(recorded==2)h->duration_seconds=width;h->preview_playlist=preview;h->capture=capture;
     if(capture){capture->duration=0;capture->text[0]=0;}
     h->channel=channel;h->oauth=oauth;h->width=width;h->height=height;h->fps=fps;
-    h->backup_url=backup_url;
+    h->backup_url=backup_url;h->ad_original=original;h->ad_probe_allowed=probe_allowed;
     if(backup_url)memset(backup_url,0,sizeof(*backup_url));
     snprintf(h->url, sizeof(h->url), "%s", media_url);
     h->live_edge=live_edge<1?1:live_edge>6?6:live_edge;
@@ -402,12 +480,12 @@ static int hls_start_mode(hls_t *h, const char *media_url, pktqueue_t *vq, pktqu
     return 0;
 }
 
-int hls_start(hls_t *h,const char *url,pktqueue_t *vq,pktqueue_t *aq,int edge,const char *channel,const char *oauth,int width,int height,float fps,m3u8_variant_t *backup){return hls_start_mode(h,url,vq,aq,edge,channel,oauth,width,height,fps,backup,0,0,NULL,NULL);}
-int hls_start_recorded(hls_t *h,const char *url,pktqueue_t *vq,pktqueue_t *aq,int start){return hls_start_mode(h,url,vq,aq,1,NULL,NULL,0,0,0,NULL,1,start,NULL,NULL);}
+int hls_start(hls_t *h,const char *url,pktqueue_t *vq,pktqueue_t *aq,int edge,const char *channel,const char *oauth,int width,int height,float fps,m3u8_variant_t *backup){return hls_start_mode(h,url,vq,aq,edge,channel,oauth,width,height,fps,backup,0,0,NULL,NULL,1,NULL);}
+int hls_start_recorded(hls_t *h,const char *url,pktqueue_t *vq,pktqueue_t *aq,int start){return hls_start_mode(h,url,vq,aq,1,NULL,NULL,0,0,0,NULL,1,start,NULL,NULL,0,NULL);}
 
-int hls_start_capture(hls_t *h,const char *url,pktqueue_t *vq,pktqueue_t *aq,int edge,const char *channel,const char *oauth,int width,int height,float fps,m3u8_variant_t *backup,m3u8_preview_t *capture){return hls_start_mode(h,url,vq,aq,edge,channel,oauth,width,height,fps,backup,0,0,NULL,capture);}
-int hls_start_preview(hls_t *h,const char *playlist,pktqueue_t *vq,pktqueue_t *aq,int start){return hls_start_mode(h,"https://usher.ttvnw.net/",vq,aq,1,NULL,NULL,0,0,0,NULL,1,start,playlist,NULL);}
-int hls_start_clip(hls_t *h,const char *url,pktqueue_t *vq,pktqueue_t *aq,int duration,int start){return hls_start_mode(h,url,vq,aq,1,NULL,NULL,duration,0,0,NULL,2,start,NULL,NULL);}
+int hls_start_capture(hls_t *h,const char *url,pktqueue_t *vq,pktqueue_t *aq,int edge,const char *channel,const char *oauth,int width,int height,float fps,m3u8_variant_t *backup,const m3u8_variant_t *original,int probe_allowed,m3u8_preview_t *capture){return hls_start_mode(h,url,vq,aq,edge,channel,oauth,width,height,fps,backup,0,0,NULL,original,probe_allowed,capture);}
+int hls_start_preview(hls_t *h,const char *playlist,pktqueue_t *vq,pktqueue_t *aq,int start){return hls_start_mode(h,"https://usher.ttvnw.net/",vq,aq,1,NULL,NULL,0,0,0,NULL,1,start,playlist,NULL,0,NULL);}
+int hls_start_clip(hls_t *h,const char *url,pktqueue_t *vq,pktqueue_t *aq,int duration,int start){return hls_start_mode(h,url,vq,aq,1,NULL,NULL,duration,0,0,NULL,2,start,NULL,NULL,0,NULL);}
 void hls_stop(hls_t *h)
 {
     h->running = 0;

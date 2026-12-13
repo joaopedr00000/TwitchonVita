@@ -9,5 +9,7 @@ int main(void){
     assert(vt_ad_rank(&high,1280,720,60)<0&&vt_ad_rank(&audio,1280,720,60)<0);
     assert(vt_ad_probe_due(0,0,0));assert(!vt_ad_probe_due(1,1,2));assert(!vt_ad_probe_due(3,100,0));
     m.count=1;assert(!vt_ad_clean_tail(&m));m.count=2;assert(vt_ad_clean_tail(&m));m.seg[0].is_ad=1;assert(!vt_ad_clean_tail(&m));m.seg[0].is_ad=0;m.ended=1;assert(!vt_ad_clean_tail(&m));
-    puts("PASS ad fallback bounds, rendition rank, cooldown and clean live tail");
+    m.ended=0;m.count=3;m.seg[0].seq=10;m.seg[1].seq=11;m.seg[2].seq=12;assert(vt_ad_restore_tail(&m));m.seg[0].is_ad=1;assert(!vt_ad_restore_tail(&m));m.seg[0].is_ad=0;m.seg[2].seq=14;assert(!vt_ad_restore_tail(&m));
+    assert(vt_ad_accept(0,1,1,0,1));assert(!vt_ad_accept(0,0,1,0,1));assert(!vt_ad_accept(0,1,0,0,1));assert(!vt_ad_accept(0,1,1,1,1));assert(vt_ad_accept(1,0,0,0,1));assert(!vt_ad_accept(1,1,0,0,1));assert(!vt_ad_accept(1,0,1,0,1));
+    puts("PASS ad fallback bounds, rendition rank, cooldown, stale result rejection and original restoration");
 }

@@ -55,10 +55,10 @@ int _newlib_heap_size_user = 96 * 1024 * 1024;
 #define AUTO_AUTH_FILE DATA_DIR "/auth.session"
 #define LEGACY_AUTH_FILE DATA_DIR "/auth.txt"
 #define SETTINGS_FILE DATA_DIR "/settings.txt"
-#define LOG_FILE      DATA_DIR "/log-tls-diag04.txt"
-#define LOG_PREV_FILE DATA_DIR "/log-tls-diag04-prev.txt"
-#define DIAG_EXPORT_FILE DATA_DIR "/diagnostics-tls-diag04.txt"
-#define APP_VERSION   "1.36-adlab02"
+#define LOG_FILE      DATA_DIR "/log-adlab03.txt"
+#define LOG_PREV_FILE DATA_DIR "/log-adlab03-prev.txt"
+#define DIAG_EXPORT_FILE DATA_DIR "/diagnostics-adlab03.txt"
+#define APP_VERSION   "1.36-adlab03"
 
 #define MAX_ITEMS 100
 
@@ -1439,7 +1439,7 @@ static void play_selected(void)
             break;
         }
     }
-    int retries=0, reductions=0, r=0, ad_switched=0, upgrades=0,history_saved=0;
+    int retries=0, reductions=0, r=0, ad_switched=0, ad_using_backup=0, upgrades=0,history_saved=0;
     int lab=g_lab_next&&!g_private,round=0,lab_chat=0;
     g_lab_next=0;
     if(lab){LOGW("LAB start rounds=%d seconds=%d",VT_LAB_ROUNDS,VT_LAB_SECONDS);int q=vt_profile_pick(play_list,play_count,vt_lab_profile(0));if(q>=0)sel=q;}
@@ -1451,7 +1451,7 @@ static void play_selected(void)
     static m3u8_variant_t previous;
     for(;;){
     memset(&pp, 0, sizeof(pp));
-    const m3u8_variant_t *playing=ad_switched?&ad_active:play_list[sel];
+    const m3u8_variant_t *playing=ad_using_backup?&ad_active:play_list[sel];
     pp.url = playing->url;
     pp.channel = display && display[0] ? display : login;
     pp.title = clean_title;
@@ -1476,11 +1476,11 @@ static void play_selected(void)
     requested=-1;pp.variant_requested=&requested;
     pp.audio_only=0;pp.cinema=&g_cinema;
     pp.translation_url=!g_private&&translation_enabled?g_translation_url:NULL;pp.translation_target=g_translation_target;
-    pp.profile=lab?vt_lab_profile(round):g_profile;pp.auto_quality=!lab&&!ad_switched&&g_auto_quality&&!manual&&!pp.audio_only;pp.allow_upgrade=!lab&&!reductions&&upgrades<2;
+    pp.profile=lab?vt_lab_profile(round):g_profile;pp.auto_quality=!lab&&!ad_using_backup&&g_auto_quality&&!manual&&!pp.audio_only;pp.allow_upgrade=!lab&&!reductions&&upgrades<2;
     pp.lab_round=lab?round+1:0;
     pp.has_lower=vt_profile_lower(play_list,play_count,play_list[sel])>=0;
     pp.diagnostics=g_diag;pp.volume=&g_volume;
-    pp.ad_backup_url=lab||ad_switched>=VT_AD_MAX_SWITCHES||pp.audio_only?NULL:&ad_backup;pp.live_capture=pp.audio_only?NULL:&live_capture;
+    pp.ad_backup_url=lab||pp.audio_only?NULL:&ad_backup;pp.ad_original=ad_using_backup?play_list[sel]:NULL;pp.ad_probe_allowed=ad_switched<VT_AD_MAX_SWITCHES;pp.live_capture=pp.audio_only?NULL:&live_capture;
     LOGI("startup: selected %s %s %dx%d %.0f fps", login, pp.quality, pp.width, pp.height, pp.fps);
     scePowerSetArmClockFrequency(vt_profile_clock(pp.profile,pp.height,pp.fps));
     LOGI("startup: entering player");
@@ -1491,13 +1491,13 @@ static void play_selected(void)
     scePowerSetArmClockFrequency(333);
     settings_save();
     if(g_logged&&!g_auth_checking&&persist_current()<0)LOGW("session: encrypted persistence unavailable");
-    if(lab){LOGW("LAB round=%d result=%d elapsed_ms=%llu",round+1,r,elapsed/1000ULL);if(r!=PLAYER_LAB_NEXT)break;if(++round>=VT_LAB_ROUNDS){LOGW("LAB complete rounds=%d",round);r=0;break;}int q=vt_profile_pick(play_list,play_count,vt_lab_profile(round));if(q>=0)sel=q;ad_switched=0;ad_backup.url[0]=0;continue;}
+    if(lab){LOGW("LAB round=%d result=%d elapsed_ms=%llu",round+1,r,elapsed/1000ULL);if(r!=PLAYER_LAB_NEXT)break;if(++round>=VT_LAB_ROUNDS){LOGW("LAB complete rounds=%d",round);r=0;break;}int q=vt_profile_pick(play_list,play_count,vt_lab_profile(round));if(q>=0)sel=q;ad_switched=ad_using_backup=0;ad_backup.url[0]=0;continue;}
     if(!history_saved&&elapsed>=10000000ULL&&r!=PLAYER_SECURITY_LOCK){history_add(login);history_saved=1;}
-    if(r==PLAYER_HIGHER_QUALITY&&requested>=0&&requested<play_count&&requested!=sel){rollback=sel;sel=requested;upgrades++;ad_switched=0;ad_backup.url[0]=0;continue;}
+    if(r==PLAYER_HIGHER_QUALITY&&requested>=0&&requested<play_count&&requested!=sel){rollback=sel;sel=requested;upgrades++;ad_switched=ad_using_backup=0;ad_backup.url[0]=0;continue;}
     if(r==PLAYER_CREATE_CLIP){clip_dialog(login,NULL,0,play_list[sel],&live_capture);r=PLAYER_RECONNECT;retries=0;}
     if(r==PLAYER_CHANNEL_VIDEOS||r==PLAYER_FULL_PROFILE){twitch_stream_t channel={0};snprintf(channel.login,sizeof(channel.login),"%s",login);snprintf(channel.display,sizeof(channel.display),"%s",display);snprintf(channel.avatar,sizeof(channel.avatar),"%s",channel_avatar);channel.live=1;channel.viewers=play_viewers;snprintf(channel.title,sizeof(channel.title),"%s",clean_title);if(r==PLAYER_FULL_PROFILE)channel_full_profile(&channel,0,1);else recordings_screen(&channel);r=PLAYER_RECONNECT;retries=0;}
-    if(r==PLAYER_CHANGE_QUALITY&&requested>=0&&requested<play_count&&(requested!=sel||ad_switched)){
-        rollback=sel;sel=requested;manual=1;retries=0;reductions=0;ad_switched=0;ad_backup.url[0]=0;
+    if(r==PLAYER_CHANGE_QUALITY&&requested>=0&&requested<play_count&&(requested!=sel||ad_using_backup)){
+        rollback=sel;sel=requested;manual=1;retries=0;reductions=0;ad_switched=ad_using_backup=0;ad_backup.url[0]=0;
         snprintf(g_pref_quality,sizeof(g_pref_quality),"%s",play_list[sel]->name);
         settings_save();
         LOGI("player: manual quality change to %s",g_pref_quality);
@@ -1509,22 +1509,29 @@ static void play_selected(void)
         continue;
     }
     if(r<0&&rollback>=0&&rollback<play_count&&elapsed<15000000ULL){
-        sel=rollback;rollback=-1;ad_switched=0;ad_backup.url[0]=0;
+        sel=rollback;rollback=-1;ad_switched=ad_using_backup=0;ad_backup.url[0]=0;
         snprintf(g_pref_quality,sizeof(g_pref_quality),"%s",play_list[sel]->name);
         settings_save();
         LOGW("player: selected quality failed, restoring %s",g_pref_quality);
         continue;
     }
     rollback=-1;
-    if(r==PLAYER_AD_SWITCH&&ad_switched<VT_AD_MAX_SWITCHES&&ad_backup.url[0]){
-        ad_active=ad_backup;ad_switched++;
-        LOGW("AD switch=%d width=%d height=%d fps=%.1f",ad_switched,ad_active.width,ad_active.height,ad_active.fps);
-        continue;
+    if(r==PLAYER_AD_SWITCH&&ad_backup.url[0]){
+        if(ad_using_backup&&!strcmp(ad_backup.url,play_list[sel]->url)){
+            ad_using_backup=0;
+            LOGW("AD original quality restored");
+            continue;
+        }
+        if(ad_switched<VT_AD_MAX_SWITCHES){
+            ad_active=ad_backup;ad_switched++;ad_using_backup=1;
+            LOGW("AD switch=%d width=%d height=%d fps=%.1f",ad_switched,ad_active.width,ad_active.height,ad_active.fps);
+            continue;
+        }
     }
     if(r!=PLAYER_RECONNECT&&r!=PLAYER_LOWER_QUALITY)break;
     if(r==PLAYER_RECONNECT&&++retries>2){r=-1;break;}
     if(r==PLAYER_LOWER_QUALITY&&++reductions>4){r=-1;break;}
-    ad_switched=0;ad_backup.url[0]=0;
+    ad_switched=ad_using_backup=0;ad_backup.url[0]=0;
     previous=*play_list[sel];
     snprintf(wanted,sizeof(wanted),"%s",previous.name);
     const int lower=(r==PLAYER_LOWER_QUALITY);
@@ -1974,15 +1981,15 @@ static void privacy_services(void){
         g_external^=1u<<n;net_policy_set_services(g_external);img_clear();settings_save();
     }
 }
-static void diagnostic_marker(void){if(!g_private)LOGW("startup: TwitchonVita 1.36-adlab02");}
+static void diagnostic_marker(void){if(!g_private)LOGW("startup: TwitchonVita 1.36-adlab03");}
 static void privacy_logs(void){
     const char *labels[]={privacy_text("Modo diagnóstico","Modo diagnóstico","Diagnostic mode"),privacy_text("Ver fim do log","Ver final del registro","View log tail"),privacy_text("Exportar localmente","Exportar localmente","Export locally"),privacy_text("Apagar logs","Eliminar registros","Delete logs"),vt_tr(VT_I_BACK)};
     for(;;){
         const char *values[]={vt_tr(g_log_diagnostic?VT_I_ON:VT_I_OFF),NULL,NULL,NULL,NULL};
-        int n=privacy_choice("Logs - 1.35",labels,values,5);
+        int n=privacy_choice("Logs - AdLab03",labels,values,5);
         if(n<0||n==4)return;
         if(n==0){g_log_diagnostic=!g_log_diagnostic;log_set_diagnostic(g_log_diagnostic);settings_save();if(g_log_diagnostic&&!g_private)diagnostic_marker();}
-        if(n==1&&!log_is_open()){modal_message(APP_VERSION,privacy_text("Falha ao abrir log-tls-diag04.txt","No se pudo abrir log-tls-diag04.txt","Cannot open log-tls-diag04.txt"));continue;}
+        if(n==1&&!log_is_open()){modal_message(APP_VERSION,privacy_text("Falha ao abrir log-adlab03.txt","No se pudo abrir log-adlab03.txt","Cannot open log-adlab03.txt"));continue;}
         if(n==1){char tail[200];if(log_tail(tail,sizeof(tail))<0||!tail[0])snprintf(tail,sizeof(tail),"%s",privacy_text("Sem registros","Sin registros","No log entries"));modal_message("Logs",tail);}
         if(n==2&&g_private){toast(privacy_text("Exportação desativada no modo privado","Exportación desactivada en modo privado","Export disabled in private mode"));}
         if(n==2&&!g_private){if(!log_is_open()){modal_message(APP_VERSION,privacy_text("Falha ao abrir o log atual","No se pudo abrir el registro actual","Cannot open current log"));continue;}diagnostic_marker();int rc=log_export(DIAG_EXPORT_FILE);modal_message(APP_VERSION,rc==0?DIAG_EXPORT_FILE:privacy_text("Falha ao exportar","Error de exportación","Export failed"));}

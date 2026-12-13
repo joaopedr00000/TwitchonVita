@@ -223,18 +223,18 @@ jobs:
           print('PASS VitaSDK VPK, version 01.36, title ID, CA bundle and approved artwork')
           PY
           # Verify the compiled executable carries the requested build marker.
-          grep -aFq "startup: TwitchonVita 1.36-adlab02" build-ci/VitaTwitch
-          pkg="Twitch-1.36-AdLab02.vpk"
+          grep -aFq "startup: TwitchonVita 1.36-adlab03" build-ci/VitaTwitch
+          pkg="Twitch-1.36-AdLab03.vpk"
           cp build-ci/VitaTwitch.vpk "$pkg"
           sha256sum "$pkg" > SHA256SUMS.txt
-          printf "commit=%s\nversion=1.36-adlab02\n" "$GITHUB_SHA" > BUILD-ID.txt
+          printf "commit=%s\nversion=1.36-adlab03\n" "$GITHUB_SHA" > BUILD-ID.txt
       - name: Generate dependency inventory and CycloneDX SBOM
         run: python3 scripts/security_sbom.py build-ci/security-inventory sbom.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Twitch-1.36-AdLab02-${{ github.sha }}
+          name: Twitch-1.36-AdLab03-${{ github.sha }}
           path: |
-            Twitch-1.36-AdLab02.vpk
+            Twitch-1.36-AdLab03.vpk
             BUILD-ID.txt
             SHA256SUMS.txt
             ca-bundle.sha256

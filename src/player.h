@@ -50,6 +50,8 @@ typedef struct {
     int diagnostics;
     int idle_lock_minutes; /* 0 disables inactivity exit */
     m3u8_variant_t *ad_backup_url; /* optional alternate rendition output */
+    const m3u8_variant_t *ad_original;
+    int ad_probe_allowed;
     int *volume;
     m3u8_variant_t *const *variants; /* existing compatible live variants */
     int variant_count, variant_current;

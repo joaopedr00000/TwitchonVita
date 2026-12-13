@@ -1013,10 +1013,10 @@ static int get_variants_profile(const char *channel,const char *oauth,const char
                         char *err, size_t errlen, volatile int *abort_flag)
 {
     char login[64];
-    static char body[1024];
-    static char token[8192];
-    static char sig[128];
-    static char url[12288];
+    char body[1024];
+    char token[8192];
+    char sig[128];
+    char url[12288];
     buf_t resp = {0};
     long status = 0;
     int ret = -1;
@@ -1486,13 +1486,13 @@ int twitch_find_clean_variant(const char *channel,const char *oauth,const char *
 {
     static m3u8_variant_t variants[M3U8_MAX_VARIANTS];
     static m3u8_media_t media;
-    static const char *profiles[]={"embed","popout","autoplay"};
+    static const char *profiles[]={"embed","popout","autoplay","site"};
     char err[160];buf_t pl={0};CURL *c=http_new();
     if(!out||!c){http_free(c);return 0;}
     int found=0;
     curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,3L);
     curl_easy_setopt(c,CURLOPT_TIMEOUT,5L);
-    for(int p=0;p<3&&!found&&!(abort_flag&&*abort_flag);p++){
+    for(int p=0;p<4&&!found&&!(abort_flag&&*abort_flag);p++){
         int n=get_variants_profile(channel,oauth,profiles[p],variants,M3U8_MAX_VARIANTS,
                                    err,sizeof(err),abort_flag);
         int best=-1,low=-1;long score=-1,low_score=0;
