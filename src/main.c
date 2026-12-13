@@ -45,6 +45,7 @@
 #include "security_idle.h"
 #include "net_policy.h"
 #include "playback_policy.h"
+#include "lab_policy.h"
 
 int _newlib_heap_size_user = 96 * 1024 * 1024;
 
@@ -88,6 +89,7 @@ static char g_pref_quality[32];
 static char g_search[64];
 static int g_chat_on = 1;
 static int g_cinema;
+static int g_lab_next;
 #define HISTORY_MAX 24
 #define HISTORY_FILE DATA_DIR "/history.txt"
 static char g_history[HISTORY_MAX][64];static int g_history_n,g_history_enabled;
@@ -1182,7 +1184,7 @@ static int ime_input(const char *title,const char *initial,char *out,size_t cap,
         frame_begin();draw_home();inlinekbd_draw(title);frame_end();
         result=inlinekbd_pump();
     }while(!result&&inlinekbd_active());
-    if(result==1&&cap)snprintf(out,cap,"%s",inlinekbd_text());
+    if(result==1&&!inlinekbd_copy(out,cap))result=-1;
     inlinekbd_wipe();ui_input_poll(&g_in);
     return result==1;
 }
@@ -1437,6 +1439,9 @@ static void play_selected(void)
         }
     }
     int retries=0, reductions=0, r=0, ad_switched=0, upgrades=0,history_saved=0;
+    int lab=g_lab_next&&!g_private,round=0,lab_chat=0;
+    g_lab_next=0;
+    if(lab){LOGW("LAB start rounds=%d seconds=%d",VT_LAB_ROUNDS,VT_LAB_SECONDS);int q=vt_profile_pick(play_list,play_count,vt_lab_profile(0));if(q>=0)sel=q;}
     g_cinema=0;
     int requested=-1,rollback=-1,manual=0;
     static char ad_backup[M3U8_URL_MAX];
@@ -1462,18 +1467,20 @@ static void play_selected(void)
     pp.chat_oauth = g_logged ? g_auth.access : NULL;
     pp.chat_sender_id = g_logged ? g_auth.user_id : NULL;
     pp.chat_session=g_logged&&!g_auth_checking?&g_auth:NULL;
-    pp.chat_on = &g_chat_on;
+    lab_chat=lab?vt_lab_chat(round):0;
+    pp.chat_on = lab?&lab_chat:&g_chat_on;
     pp.viewer_count = &play_viewers;
     pp.variants=play_list;pp.variant_count=play_count;pp.variant_current=sel;
     requested=-1;pp.variant_requested=&requested;
     pp.audio_only=0;pp.cinema=&g_cinema;
     pp.translation_url=!g_private&&translation_enabled?g_translation_url:NULL;pp.translation_target=g_translation_target;
-    pp.profile=g_profile;pp.auto_quality=g_auto_quality&&!manual&&!pp.audio_only;pp.allow_upgrade=!reductions&&upgrades<2;
+    pp.profile=lab?vt_lab_profile(round):g_profile;pp.auto_quality=!lab&&g_auto_quality&&!manual&&!pp.audio_only;pp.allow_upgrade=!lab&&!reductions&&upgrades<2;
+    pp.lab_round=lab?round+1:0;
     pp.has_lower=vt_profile_lower(play_list,play_count,play_list[sel])>=0;
     pp.diagnostics=g_diag;pp.volume=&g_volume;
     pp.ad_backup_url=ad_switched||pp.audio_only?NULL:ad_backup;pp.live_capture=pp.audio_only?NULL:&live_capture;
     LOGI("startup: selected %s %s %dx%d %.0f fps", login, pp.quality, pp.width, pp.height, pp.fps);
-    scePowerSetArmClockFrequency(vt_profile_clock(g_profile,pp.height,pp.fps));
+    scePowerSetArmClockFrequency(vt_profile_clock(pp.profile,pp.height,pp.fps));
     LOGI("startup: entering player");
     unsigned long long opened_at=sceKernelGetProcessTimeWide();
     r = security_player_run(&pp, err, sizeof(err));
@@ -1482,6 +1489,7 @@ static void play_selected(void)
     scePowerSetArmClockFrequency(333);
     settings_save();
     if(g_logged&&!g_auth_checking&&persist_current()<0)LOGW("session: encrypted persistence unavailable");
+    if(lab){LOGW("LAB round=%d result=%d elapsed_ms=%llu",round+1,r,elapsed/1000ULL);if(r!=PLAYER_LAB_NEXT)break;if(++round>=VT_LAB_ROUNDS){LOGW("LAB complete rounds=%d",round);r=0;break;}int q=vt_profile_pick(play_list,play_count,vt_lab_profile(round));if(q>=0)sel=q;ad_switched=0;ad_backup[0]=0;continue;}
     if(!history_saved&&elapsed>=10000000ULL&&r!=PLAYER_SECURITY_LOCK){history_add(login);history_saved=1;}
     if(r==PLAYER_HIGHER_QUALITY&&requested>=0&&requested<play_count&&requested!=sel){rollback=sel;sel=requested;upgrades++;ad_switched=0;ad_backup[0]=0;continue;}
     if(r==PLAYER_CREATE_CLIP){clip_dialog(login,NULL,0,play_list[sel],&live_capture);r=PLAYER_RECONNECT;retries=0;}
@@ -2050,6 +2058,7 @@ static const char *setting_label(int id){
     case 16:return privacy_text("Logs e diagnóstico","Registros y diagnóstico","Logs and diagnostics");
     case 17:return privacy_text("Sessão e cofre","Sesión y bóveda","Session and vault");
     case 18:return privacy_text("Histórico de lives","Historial de directos","Watch history");
+    case 20:return privacy_text("Laboratório automático","Laboratorio automático","Automatic benchmark");
     case 19:return privacy_text("Tradução do chat","Traducción del chat","Chat translation");
     default:return vt_tr(VT_I_BACK);}
 }
@@ -2068,13 +2077,14 @@ static void setting_action(int id){
     case 16:privacy_logs();break;
     case 17:privacy_session();break;
     case 18:history_screen();break;
+    case 20:if(g_private)toast(privacy_text("Desative o modo privado para o laboratório","Desactiva el modo privado","Disable private mode for benchmark"));else{g_lab_next=!g_lab_next;toast(g_lab_next?privacy_text("Abra uma live: 6 testes de 60 s","Abre un directo: 6 pruebas de 60 s","Open a live: six 60 s tests"):privacy_text("Laboratório cancelado","Laboratorio cancelado","Benchmark cancelled"));}break;
     case 19:if(g_private)toast("Translation disabled in private mode");else if(translation_enabled)translation_enabled=0;else if(!g_translation_url[0])modal_message("Chat translation","Configure translation.txt; see the lab guide.");else if(privacy_confirm("Send selected chat text to your configured HTTPS translation service?"))translation_enabled=1;break;
     case 11:g_tv_layout=!g_tv_layout;g_tv_home=1;g_tv_nav=0;g_tv_nav_focus=0;g_side_focus=-1;g_game_filter[0]=g_game_id[0]=g_game_slug[0]=0;g_tabs[g_tab].scroll=0;break;
     }settings_save();
 }
 static void extras_menu(void){
-    static const int ids[4][7]={{3,6,7,8,10,18,0},{1,2,11,0,0,0,0},{13,9,14,15,16,17,12},{4,5,19,0,0,0,0}};
-    static const int counts[]={7,4,7,4};
+    static const int ids[4][7]={{3,6,7,8,10,18,0},{1,2,11,0,0,0,0},{13,9,14,15,16,17,12},{4,5,19,20,0,0,0}};
+    static const int counts[]={7,4,7,5};
     int group=-1,sel=0,armed=0;
     for(;;){
         int n=group<0?5:counts[group],x=130,y=58,w=700,h=420,row=49;

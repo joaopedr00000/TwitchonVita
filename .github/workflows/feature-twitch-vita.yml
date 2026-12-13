@@ -89,6 +89,8 @@ jobs:
           /tmp/vt-keyboard-test
           gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/playback_policy_test.c src/playback_policy.c -o /tmp/vt-policy-test
           /tmp/vt-policy-test
+          gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/lab_policy_test.c -o /tmp/vt-lab-policy-test
+          /tmp/vt-lab-policy-test
           gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/adaptive_upgrade_test.c src/playback_policy.c -o /tmp/vt-upgrade-test
           /tmp/vt-upgrade-test
           gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/av_start_test.c -o /tmp/vt-av-start-test

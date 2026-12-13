@@ -27,6 +27,7 @@
 #include "ime_guard.h"
 #include "inlinekbd.h"
 #include "av_start.h"
+#include "lab_policy.h"
 #include "playback_policy.h"
 #include "task.h"
 #include "twitch.h"
@@ -1135,6 +1136,7 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
     pl->profile=pp->profile;
     pl->volume=pp->volume?*pp->volume:100;
     view.cpu_mhz=vt_profile_clock(pp->profile,pp->height,pp->fps);
+    if(pp->lab_round)LOGW("LAB begin round=%d profile=%d width=%d height=%d fps=%.1f cpu_mhz=%d chat=%d",pp->lab_round,pp->profile,pp->width,pp->height,pp->fps,view.cpu_mhz,pp->chat_on?*pp->chat_on:0);
     err[0] = 0;
     LOGI("startup: clock mutex begin");
     int clock_rc = pthread_mutex_init(&pl->clock.lock, NULL);
@@ -1238,7 +1240,7 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
     int presented = 0, late_dropped = 0;
     uint64_t start_us = sceKernelGetProcessTimeWide();
     uint64_t last_draw = 0, last_tick = 0, last_stats = start_us, osd_until = start_us + 5000000ULL;
-    uint64_t last_present = 0, max_present_gap = 0;
+    uint64_t last_present = 0, max_present_gap = 0, lab_first=0;
     uint64_t draw_us = 0, draw_max = 0;
     unsigned draw_n = 0;
     int freerun_logged = 0, first_logged = 0;
@@ -1249,6 +1251,7 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
 
     for (;;) {
         uint64_t now_us = sceKernelGetProcessTimeWide();
+        if(pp->lab_round){int end=vt_lab_end(now_us-start_us,lab_first?now_us-lab_first:0);if(end){LOGW("LAB end round=%d result=%d first_ms=%llu",pp->lab_round,end,lab_first?(unsigned long long)(lab_first-start_us)/1000ULL:0ULL);ret=PLAYER_LAB_NEXT;break;}}
 
         ui_input_poll(&input);
         if(input.held||input.touch_down)security_last_input=now_us;
@@ -1274,8 +1277,8 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
             if(result||!inlinekbd_active()){
                 view.ime_active=0;
                 if(result==1){
-                    char message[CHAT_TEXT_MAX];snprintf(message,sizeof(message),"%s",inlinekbd_text());
-                    int rc=chat_queue_message(message);
+                    char message[CHAT_TEXT_MAX];
+                    int rc=inlinekbd_copy(message,sizeof(message))?chat_queue_message(message):-3;
                     view.notice=vt_msg(rc==0?"Message queued (server confirmation pending)":rc==-2?"Please slow down (chat rate limit)":rc==-3?"Message empty or too long":"Failed to send chat message");view.notice_until=now_us+3000000ULL;
                 }
                 inlinekbd_wipe();last_draw=0;
@@ -1520,11 +1523,12 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
                  draw_n ? draw_us / 1000.0 / draw_n : 0.0, draw_max / 1000.0, max_present_gap / 1000.0,
                  vp->st_max_lag / PTS_PER_MS / 1000.0, chat_view_renders(), chat_view_avg_ms_x10() / 10.0,
                  idec, iev, ifail, ifree);
+            if(pp->lab_round)LOGW("LAB sample round=%d profile=%d width=%d height=%d fps_target=%.1f fps=%.2f decoded=%d dropped=%d errors=%d rebuffers=%d cpu_mhz=%d battery=%d kbps=%u lag_ms=%.2f video_ms=%.1f audio_ms=%.1f decode_ms=%.2f render_ms=%.2f chat=%d",pp->lab_round,pp->profile,pp->width,pp->height,pp->fps,presented*1000000.0/(now_us-last_stats),vp->st_pics,late_dropped,vp->st_errors,pl->rebuffers,view.cpu_mhz,scePowerGetBatteryLifePercent(),pl->hls.download_kbps,vp->st_max_lag/(double)PTS_PER_MS,pq_span(&pl->vq)/(double)PTS_PER_MS,pq_span(&pl->aq)/(double)PTS_PER_MS,vp->st_aus?vp->st_dec_us/1000.0/vp->st_aus:0.0,draw_n?draw_us/1000.0/draw_n:0.0,pp->chat_on?*pp->chat_on:0);
             int poor=(pl->rebuffers-prev_rebuffers>=2)||vp->st_idr_jumps>=2||(presented>30&&late_dropped>presented/4);
             prev_rebuffers=pl->rebuffers;
-            if(poor){bad_intervals++;stable_intervals=0;if(view.cpu_mhz<444 && scePowerSetArmClockFrequency(444)>=0)view.cpu_mhz=444;}
+            if(poor){bad_intervals++;stable_intervals=0;if(!pp->lab_round&&view.cpu_mhz<444 && scePowerSetArmClockFrequency(444)>=0)view.cpu_mhz=444;}
             else {bad_intervals=0;stable_intervals++;}
-            if(stable_intervals>=3 && pp->profile!=VT_PROFILE_QUALITY && pp->height<=540 && pp->fps<=40 && view.cpu_mhz>333){
+            if(!pp->lab_round&&stable_intervals>=3 && pp->profile!=VT_PROFILE_QUALITY && pp->height<=540 && pp->fps<=40 && view.cpu_mhz>333){
                 if(scePowerSetArmClockFrequency(333)>=0)view.cpu_mhz=333;
             }
             if(!pp->audio_only&&stable_intervals>=6&&pp->auto_quality&&pp->allow_upgrade&&!pl->hls.in_ad&&pp->variant_requested&&pp->variants&&pp->variant_current>=0&&pp->variant_current<pp->variant_count&&pq_span(&pl->aq)>=600*PTS_PER_MS){
@@ -1663,6 +1667,7 @@ static int player_run_impl(const player_params_t *pp, char *err, int errlen)
             vp->slot[next].state = SLOT_SHOWN;
             pthread_mutex_unlock(&vp->lock);
             cur = next;
+            if(pp->lab_round&&!lab_first)lab_first=t_end;
             vp->shown_any = 1;
             if(!__atomic_load_n(&pl->first_picture,__ATOMIC_RELAXED)){
                 LOGW("AV startup: first picture pts=%lld recorded=%d",(long long)vp->slot[cur].pts,pl->recorded);

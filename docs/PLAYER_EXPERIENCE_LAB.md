@@ -1,7 +1,7 @@
 # Player Experience Lab — based on official 1.35
 Experimental source only; no release publication. All original 1.35 security/recorded media/clip paths retained. CI builds an artifact with the original VTWI00001 title ID: it would replace the installed app; back up before installing and do not install until the lab has passed CI. No hardware validation yet.
 
-- Audio only: select advertised audio variant in player quality menu. Live-only, no AVC decoder, video texture ring or video thread. L clip creation disabled in audio mode; video can be selected again. Not background audio.
+- Audio only: deferred; no selectable audio-only variants in 1.36.
 - Cinema: SELECT > Cinema mode, hides chat, OSD and diagnostics; Triangle restores information. L remains clip shortcut in video mode. Square cycles off / side / transparent overlay. Overlay uses direct rendering and needs busy-chat performance measurements.
 - Auto quality: existing downgrade plus next-rung upgrade after 60 s stable and 50% throughput headroom; at most two upgrades per session, no more after downgrade. Changing variants reconnects.
 - History: Settings > Playback > Watch history, opt-in, last 24 unique live channel logins, Square toggles, Triangle clears. No writes or viewing in private mode. Includes sessions lasting >=10 s, not a confirmed decoded-frame event. Privacy delete-all removes history. No credentials or titles.
@@ -13,3 +13,6 @@ Hardware test: live TS/fMP4 audio-only, switching video/audio, reconnect/exit, c
 
 ## 1.36 Lab01
 Audio-only variants are not exposed; background audio deferred until PurpleChat/Fluxer background operation is validated. Ported ThePurpleChat libime text keyboard with native dialog fallback; password entry remains the original masked dialog. Persistent public thumbnail cache: 128 slots, 256 KiB per slot, 180 s TTL, no URLs with query/credentials, disabled in private mode, explicit cache clear and delete-all. Read-only native HTTPS runtime reused under existing mutex; credentialed requests reset runtime, chat send remains isolated. No public release. Hardware testing required.
+
+### Automatic benchmark
+Settings > Extras > Automatic benchmark, then open a live channel. Six 60-second measured playback rounds: Eco, Balanced, Low latency, Quality, Balanced chat off, Balanced chat on. Chooses the nearest available variant per profile; a live source cannot guarantee identical footage or all target resolutions. Logs numeric FPS, decoded/dropped frames, decoder errors, rebuffer count, clock, battery percentage, throughput, A/V queue spans, lag and decode/render timing every 10 seconds. Startup timeout after 30 seconds without first frame, user can exit with Back. No NV12 or system-wide CPU/RAM counters claimed. No account identifiers in benchmark entries; blocked in private mode. Real console results required.

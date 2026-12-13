@@ -8,7 +8,7 @@
 #define ROOT "ux0:data/VitaTwitch/thumb-v136"
 #else
 #include <sys/stat.h>
-#define ROOT "/tmp/vt-thumb-cache-test"
+#define ROOT "/tmp/vt-thumb-cache-data"
 #endif
 #define SLOTS 128
 #define CAP (256u*1024u)

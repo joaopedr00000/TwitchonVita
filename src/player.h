@@ -44,6 +44,7 @@ typedef struct {
     int auto_quality;
     int has_lower;
     int audio_only,allow_upgrade;
+    int lab_round; /* 0 off, 1..6 automatic test */
     int *cinema;
     const char *translation_url,*translation_target;
     int diagnostics;
@@ -72,6 +73,7 @@ typedef struct {
 #define PLAYER_NEXT_MEDIA 11
 #define PLAYER_SECURITY_LOCK 12
 #define PLAYER_HIGHER_QUALITY 13
+#define PLAYER_LAB_NEXT 14
 int player_run(const player_params_t *pp, char *err, int errlen);
 
 #endif

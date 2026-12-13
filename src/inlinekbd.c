@@ -296,6 +296,7 @@ int inlinekbd_pump(void)
 }
 
 const char *inlinekbd_text(void){return s_text8;}
+int inlinekbd_copy(char *out,size_t cap){if(!out||!cap)return 0;size_t n=strlen(s_text8);if(n>=cap){out[0]=0;return 0;}memcpy(out,s_text8,n+1);return 1;}
 bool inlinekbd_active(void){return s_open;}
 void inlinekbd_draw(const char *title){
     if(!s_open||s_dialog||s_pending_dialog||s_close_result)return;
